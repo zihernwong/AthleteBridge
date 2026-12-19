@@ -25,6 +25,14 @@
           "destination": "/tournament/index.html"
         },
         {
+          "source": "/signup",
+          "function": "signupPage"
+        },
+        {
+          "source": "/signup/",
+          "function": "signupPage"
+        },
+        {
           "source": "/api/signup",
           "function": "signupApi"
         },

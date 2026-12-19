@@ -59,6 +59,9 @@
     .btn.danger { background: #fff; color: var(--red); border-color: #f3c2bf; }
     .btn.danger:hover:not(:disabled) { background: var(--red-soft); }
     .btn.small { padding: 6px 10px; font-size: 13px; border-radius: var(--r); }
+    .btn.fb { background: #1877F2; border-color: #1877F2; color: #fff; display: inline-flex; align-items: center; gap: 6px; }
+    .btn.fb:hover:not(:disabled) { background: #0f65d8; }
+    .btn.fb svg { width: 15px; height: 15px; fill: currentColor; }
     .btn.block { width: 100%; padding: 13px; font-size: 16px; }
     .linkbtn { background: none; border: none; color: var(--blue); cursor: pointer; font-size: 14px; padding: 0; }
 
@@ -368,6 +371,16 @@
       lines.push(`${Math.max(0, ev.maxSignups - ev.signupCount)} of ${ev.maxSignups} spots left`);
       lines.push(ev.shareURL);
       return lines.join('\n');
+    }
+
+    // Facebook's share dialog (timeline, a page or a group) with the event link attached. Facebook won't
+    // prefill the post, so the post text goes to the clipboard to paste in. Both start in the same click:
+    // the copy first (the clipboard needs this page focused), then the window (popup blockers allow it).
+    function shareOnFacebook(ev) {
+      const url = 'https://www.facebook.com/sharer/sharer.php?u=' + encodeURIComponent(ev.shareURL);
+      copy(shareCaption(ev).replace(ev.shareURL, '').trim(), 'Post text copied — paste it into your Facebook post');
+      const w = window.open(url, 'fbshare', 'width=640,height=680');
+      if (!w) window.open(url, '_blank');
     }
 
     function defaultWaiver(placeName) {
@@ -740,9 +753,12 @@
             </div>
             <div class="caption">${esc(shareCaption(ev))}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn small fb" data-action="facebook" title="Opens Facebook with the link attached and copies the post text to paste in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 21v-7.5H16l.4-3h-2.9V8.6c0-.9.3-1.5 1.5-1.5h1.6V4.4c-.3 0-1.2-.1-2.3-.1-2.3 0-3.9 1.4-3.9 4V10.5H8v3h2.5V21z"/></svg>Share on Facebook</button>
+              ${navigator.share ? '<button class="btn secondary small" data-action="nativeShare">Share…</button>' : ''}
               <button class="btn small" data-action="copyCaption">Copy post text</button>
               <button class="btn secondary small" data-action="qr">QR code</button>
             </div>
+            <p style="color:var(--muted);font-size:12px;margin-top:8px">Facebook shows the event's name, date and spots left in the link preview. Facebook doesn't let sites fill in your post, so the post text is copied for you to paste.</p>
           </div>
           <div class="card">
             <h2>Settings</h2>
@@ -1206,6 +1222,12 @@
           case 'back': state.openId = null; render(); break;
           case 'edit': eventFormModal(ev); break;
           case 'copyLink': copy(ev.shareURL, 'Link copied'); break;
+          case 'facebook': shareOnFacebook(ev); break;
+          case 'nativeShare':
+            // The phone's share sheet: Facebook, Messenger, WhatsApp, groups… (cancelling isn't an error)
+            try { await navigator.share({ title: ev.title, text: shareCaption(ev).replace(ev.shareURL, '').trim(), url: ev.shareURL }); }
+            catch (err) { if (err && err.name !== 'AbortError') copy(shareCaption(ev), 'Post text copied'); }
+            break;
           case 'copyCaption': copy(shareCaption(ev), 'Post text copied'); break;
           case 'qr': qrModal(ev); break;
           case 'capacity': capacityModal(ev); break;
