@@ -1,14 +1,30 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>404 — Not Found</title>
-  <style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial;margin:40px;color:#111;text-align:center}a{color:#0069ff}</style>
+  <title>Page not found · AthletesBridge</title>
+  <link rel="icon" type="image/png" href="/assets/ab-mark.png"/>
+  <link rel="stylesheet" href="/assets/ab.css"/>
+  <style>
+    .msg{max-width:480px;margin:56px auto;padding:0 20px}
+    .msg .panel-b{padding:28px}
+    .msg img{width:44px;height:44px;border-radius:50%;display:block;margin-bottom:16px}
+    .msg h1{font-size:22px;font-weight:600;margin-bottom:6px}
+    .msg p{color:var(--ink-2);line-height:1.6}
+    .msg p+p{margin-top:10px}
+    .msg .actions{margin-top:20px;display:flex;gap:8px;flex-wrap:wrap}
+  </style>
 </head>
 <body>
+<header class="topbar"><div class="topbar-in">
+  <a class="brand" href="/"><img src="/assets/ab-mark.png" alt="" width="30" height="30"/><span>AthletesBridge</span></a>
+</div></header>
+<main class="msg"><div class="panel"><div class="panel-b">
+  <img src="/assets/ab-mark.png" alt="" width="44" height="44"/>
   <h1>Page not found</h1>
   <p>The page you requested could not be found on this site.</p>
-  <p><a href="/">Return to site root</a></p>
+  <div class="actions"><a class="btn btn-primary" href="/">Go to Tournaments</a><a class="btn btn-secondary" href="/info">About the app</a></div>
+</div></div></main>
 </body>
 </html>

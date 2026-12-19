@@ -9,281 +9,91 @@
   <meta property="og:description" content="Book coaches, join clubs, run tournaments and track progress — all in one app." />
   <meta property="og:image" content="https://athletesbridge.com/info/logo-lockup.jpg" />
   <link rel="icon" type="image/png" href="logo-mark.png" />
+  <link rel="icon" type="image/png" href="/assets/ab-mark.png"/>
+  <link rel="stylesheet" href="/assets/ab.css"/>
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --green: #8DC63F;
-      --green-dark: #5f8f22;
-      --green-tint: #f0f7e6;
-      --blue:  #2D5A7B;
-      --blue-dark: #1f4560;
-      --blue-tint: #eaf1f6;
-      --bg:    #f5f7fa;
-      --card:  #ffffff;
-      --text:  #1a1a2e;
-      --muted: #6b7280;
-      --border:#e5e7eb;
-    }
-
-    html { scroll-behavior: smooth; }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.6;
-    }
-
-    a { color: var(--blue); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-
-    /* ── Top bar ── */
-    .topbar {
-      position: sticky; top: 0; z-index: 10;
-      background: var(--blue-dark);
-      color: #fff;
-    }
-    .topbar-inner {
-      max-width: 1040px; margin: 0 auto;
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 20px; gap: 16px;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; color: #fff; font-weight: 700; }
-    .brand:hover { text-decoration: none; }
-    .brand img {
-      width: 34px; height: 34px; border-radius: 50%;
-      background: #fff; display: block;
-    }
-    .brand span b { color: var(--green); font-weight: 700; }
-    .topbar nav { display: flex; gap: 18px; font-size: 0.9rem; }
-    .topbar nav a { color: rgba(255,255,255,0.85); }
-    .topbar nav a:hover { color: #fff; text-decoration: none; }
-
-    /* ── Hero ── */
-    .hero {
-      background: linear-gradient(160deg, var(--blue) 0%, var(--blue-dark) 100%);
-      color: #fff;
-      padding: 56px 20px 64px;
-      text-align: center;
-    }
-    .logo-card {
-      display: inline-block;
-      background: #fff;
-      border-radius: 24px;
-      padding: 20px 28px;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.22);
-      margin-bottom: 28px;
-    }
-    .logo-card img { display: block; width: 240px; max-width: 60vw; height: auto; }
-    .hero h1 {
-      font-size: clamp(1.7rem, 4.5vw, 2.5rem);
-      font-weight: 800; letter-spacing: -0.5px; line-height: 1.2;
-      max-width: 720px; margin: 0 auto;
-    }
-    .hero h1 em { font-style: normal; color: var(--green); }
-    .hero p.lede {
-      font-size: 1.08rem; opacity: 0.88;
-      max-width: 620px; margin: 14px auto 0;
-    }
-    .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
-    .btn {
-      display: inline-block; padding: 12px 22px; border-radius: 10px;
-      font-weight: 700; font-size: 0.95rem;
-    }
-    .btn:hover { text-decoration: none; filter: brightness(1.05); }
-    .btn-green { background: var(--green); color: #1a2e05; }
-    .btn-ghost { border: 1.5px solid rgba(255,255,255,0.55); color: #fff; }
-    .platforms { margin-top: 18px; font-size: 0.85rem; opacity: 0.75; }
-
-    /* ── Layout ── */
-    main { max-width: 1040px; margin: 0 auto; padding: 0 20px 72px; }
-    .section { padding-top: 56px; }
-    .section-head { margin-bottom: 22px; }
-    .eyebrow {
-      font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em;
-      text-transform: uppercase; color: var(--green-dark);
-    }
-    .section-head h2 {
-      font-size: 1.6rem; font-weight: 800; color: var(--blue);
-      letter-spacing: -0.3px; margin-top: 4px;
-    }
-    .section-head p { color: var(--muted); margin-top: 6px; max-width: 640px; }
-
-    /* ── New features ── */
-    .new-wrap {
-      margin-top: -32px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-top: 5px solid var(--green);
-      border-radius: 16px;
-      padding: 28px;
-      box-shadow: 0 8px 24px rgba(45,90,123,0.08);
-    }
-    .new-wrap .section-head { margin-bottom: 18px; }
-    .badge {
-      display: inline-block; background: var(--green); color: #1a2e05;
-      font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em;
-      padding: 3px 9px; border-radius: 999px; text-transform: uppercase;
-      vertical-align: middle; margin-left: 8px;
-    }
-    .new-grid {
-      display: grid; gap: 14px;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-    }
-    .new-item {
-      display: flex; gap: 14px; align-items: flex-start;
-      background: var(--green-tint);
-      border-radius: 12px; padding: 16px;
-    }
-    .new-item .ico {
-      flex: none; width: 40px; height: 40px; border-radius: 10px;
-      background: #fff; display: flex; align-items: center; justify-content: center;
-      font-size: 20px;
-    }
-    .new-item h3 { font-size: 0.98rem; color: var(--blue-dark); margin-bottom: 2px; }
-    .new-item p { font-size: 0.88rem; color: #3d4a3a; }
-
-    /* ── Feature cards ── */
-    .grid {
-      display: grid; gap: 18px;
-      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 24px;
-    }
-    .card-top { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-    .card-top .ico {
-      width: 44px; height: 44px; border-radius: 12px;
-      background: var(--blue-tint);
-      display: flex; align-items: center; justify-content: center;
-      font-size: 22px; flex: none;
-    }
-    .card h3 { font-size: 1.08rem; color: var(--blue); }
-    .card p.sub { font-size: 0.9rem; color: var(--muted); margin-bottom: 10px; }
-    .card ul { list-style: none; font-size: 0.92rem; }
-    .card li { position: relative; padding-left: 22px; margin-bottom: 7px; }
-    .card li::before {
-      content: ""; position: absolute; left: 4px; top: 0.55em;
-      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
-    }
-
-    /* ── Who it's for ── */
-    .audience { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-    .aud {
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      padding: 20px; border-left: 4px solid var(--blue);
-    }
-    .aud:nth-child(even) { border-left-color: var(--green); }
-    .aud h3 { font-size: 1rem; color: var(--blue); margin-bottom: 4px; }
-    .aud p { font-size: 0.9rem; color: var(--muted); }
-
-    /* ── Plans ── */
-    .plans { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-    .plan {
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      padding: 24px; display: flex; flex-direction: column;
-    }
-    .plan.featured { border: 2px solid var(--green); box-shadow: 0 8px 24px rgba(141,198,63,0.18); }
-    .plan h3 { color: var(--blue); font-size: 1.1rem; }
-    .price { font-size: 1.9rem; font-weight: 800; color: var(--text); margin: 6px 0 2px; }
-    .price small { font-size: 0.9rem; font-weight: 600; color: var(--muted); }
-    .plan .note { font-size: 0.85rem; color: var(--muted); margin-bottom: 14px; }
-    .plan ul { list-style: none; font-size: 0.92rem; }
-    .plan li { padding-left: 24px; position: relative; margin-bottom: 7px; }
-    .plan li::before { content: "✓"; position: absolute; left: 2px; color: var(--green-dark); font-weight: 800; }
-    .fine { font-size: 0.82rem; color: var(--muted); margin-top: 14px; }
-
-    /* ── Team ── */
-    .team { display: grid; gap: 18px; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
-    .member {
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      padding: 28px 20px; text-align: center;
-    }
-    .avatar {
-      width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 14px;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 1.6rem; font-weight: 800; color: #fff; letter-spacing: 0.5px;
-      background: linear-gradient(135deg, var(--blue) 0%, var(--blue-dark) 100%);
-      box-shadow: 0 0 0 4px #fff, 0 0 0 6px var(--green);
-      overflow: hidden;
-    }
-    .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .member:nth-child(even) .avatar {
-      background: linear-gradient(135deg, var(--green) 0%, var(--green-dark) 100%);
-      box-shadow: 0 0 0 4px #fff, 0 0 0 6px var(--blue);
-    }
-    .member h3 { font-size: 1.05rem; color: var(--text); }
-    .role {
-      display: inline-block; margin-top: 6px; font-size: 0.8rem; font-weight: 700;
-      color: var(--blue); background: var(--blue-tint); padding: 3px 10px; border-radius: 999px;
-    }
-    .bio { margin-top: 12px; font-size: 0.85rem; color: var(--muted); line-height: 1.5; }
-    .bio strong { color: var(--text); font-weight: 600; }
-
-    /* ── Closing CTA ── */
-    .closing {
-      margin-top: 56px;
-      background: linear-gradient(135deg, var(--blue) 0%, var(--blue-dark) 70%);
-      color: #fff; border-radius: 18px; padding: 36px 28px; text-align: center;
-    }
-    .closing h2 { font-size: 1.5rem; font-weight: 800; }
-    .closing h2 em { font-style: normal; color: var(--green); }
-    .closing p { opacity: 0.85; margin-top: 6px; }
-
-    footer {
-      text-align: center; color: var(--muted); font-size: 0.85rem;
-      padding: 0 20px 40px;
-    }
-    footer nav { display: flex; gap: 18px; justify-content: center; margin-bottom: 8px; flex-wrap: wrap; }
-
-    @media (max-width: 640px) {
-      .topbar nav { display: none; }
-      .hero { padding: 40px 16px 56px; }
-      main { padding: 0 16px 56px; }
-      .new-wrap { padding: 20px; }
-      .card { padding: 20px; }
+    .hero .band-in{padding:44px 20px 40px;display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:32px;align-items:center}
+    .hero h1{font-size:34px;line-height:1.15;font-weight:600;letter-spacing:-.02em;max-width:640px}
+    .hero h1 em{font-style:normal;color:var(--green)}
+    .hero .lede{margin-top:14px;font-size:17px;line-height:1.6;color:#d6e2ec;max-width:620px}
+    .hero .cta{margin-top:22px}
+    .hero .platforms{margin-top:16px;font-size:13px;color:#a9bfd1}
+    .hero-mark{justify-self:end;width:180px;height:180px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center}
+    .hero-mark img{width:132px;height:132px}
+    .cta{display:flex;gap:10px;flex-wrap:wrap}
+    .cta .btn{height:42px;padding:0 18px;font-size:15px}
+    .section{padding:44px 0 8px;border-top:1px solid var(--line)}
+    .section:first-child{border-top:0;padding-top:20px}
+    .section-head{margin-bottom:22px;max-width:680px}
+    .eyebrow{font-size:13px;font-weight:600;color:var(--green-800);margin-bottom:4px}
+    .section-head h2{font-size:24px;font-weight:600;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+    .section-head p{margin-top:6px;color:var(--ink-2)}
+    .badge{font-size:12px;font-weight:600;padding:2px 7px;border-radius:var(--r);background:var(--green-50);color:var(--green-800);border:1px solid #cfe4b0}
+    .new-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));background:#fff;border:1px solid var(--line);border-radius:var(--r)}
+    .new-item{padding:16px 18px;border-bottom:1px solid var(--line-2);border-right:1px solid var(--line-2);display:flex;gap:12px}
+    .new-item::before{content:"";flex:none;width:6px;height:6px;margin-top:8px;border-radius:50%;background:var(--green)}
+    .new-item h3,.aud h3,.card h3{font-size:15px;font-weight:600;margin-bottom:3px}
+    .new-item p,.aud p{font-size:14px;color:var(--ink-2);line-height:1.55}
+    .audience{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0;background:#fff;border:1px solid var(--line);border-radius:var(--r)}
+    .aud{padding:18px;border-right:1px solid var(--line-2)}
+    .aud:last-child{border-right:0}
+    .aud h3{color:var(--navy)}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+    .card{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:18px 20px}
+    .card .sub{font-size:14px;color:var(--muted);margin-bottom:10px}
+    .card ul,.plan ul{list-style:none;padding:0}
+    .card li,.plan li{position:relative;padding:5px 0 5px 18px;font-size:14px;color:var(--ink-2);line-height:1.45;border-top:1px solid var(--line-2)}
+    .card li::before,.plan li::before{content:"";position:absolute;left:2px;top:12px;width:7px;height:4px;border-left:1.5px solid var(--green-600);border-bottom:1.5px solid var(--green-600);transform:rotate(-45deg)}
+    .plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+    .plan{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:20px}
+    .plan.featured{border-color:var(--navy);box-shadow:inset 0 3px 0 var(--navy)}
+    .plan h3{font-size:15px;font-weight:600}
+    .price{font-size:30px;font-weight:600;color:var(--navy);margin:6px 0 2px;font-variant-numeric:tabular-nums}
+    .price small{font-size:14px;color:var(--muted);font-weight:400}
+    .plan .note{font-size:13px;color:var(--muted);margin-bottom:12px}
+    .fine{margin-top:12px;font-size:13px;color:var(--muted)}
+    .team{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+    .member{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:20px}
+    .member-photo img{width:64px;height:64px;border-radius:50%;object-fit:cover;display:block;margin-bottom:12px}
+    .member h3{font-size:16px;font-weight:600}
+    .role{display:block;font-size:13px;color:var(--green-800);font-weight:600;margin:2px 0 10px}
+    .bio{font-size:13px;color:var(--ink-2);line-height:1.55}
+    .closing{margin:44px 0 0;padding:28px;background:#fff;border:1px solid var(--line);border-radius:var(--r);display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+    .closing h2{font-size:22px;font-weight:600}
+    .closing h2 em{font-style:normal;color:var(--green-800)}
+    .closing p{color:var(--ink-2);margin-top:4px}
+    @media(max-width:760px){
+      .hero .band-in{grid-template-columns:1fr;padding:32px 20px}
+      .hero h1{font-size:27px}
+      .hero-mark{display:none}
+      .aud{border-right:0;border-bottom:1px solid var(--line-2)}
+      .new-item{border-right:0}
     }
   </style>
 </head>
 <body>
 
-<div class="topbar">
-  <div class="topbar-inner">
-    <a class="brand" href="/info/">
-      <img src="logo-mark.png" alt="" />
-      <span>Athletes<b>Bridge</b></span>
-    </a>
-    <nav>
-      <a href="#new">What's new</a>
-      <a href="#features">Features</a>
-      <a href="#plans">Coach plans</a>
-      <a href="#team">Team</a>
-      <a href="/support/">Support</a>
-    </nav>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="/"><img src="/assets/ab-mark.png" alt="" width="30" height="30"/><span>AthletesBridge</span></a>
+    <nav class="nav"><a href="/">Tournaments</a><a href="/info" class="on">The app</a><a href="#features">Features</a><a href="#plans">Coach plans</a><a href="/support">Support</a></nav>
   </div>
-</div>
+</header>
 
-<header class="hero">
-  <div class="logo-card">
-    <img src="logo-lockup.jpg" alt="AthletesBridge — Connect. Train. Achieve." width="480" height="455" />
-  </div>
+<header class="band hero"><div class="band-in"><div>
   <h1>Everything your sport needs, <em>in one place.</em></h1>
   <p class="lede">Find and book coaches, join clubs and events, run tournaments, get your racket strung, and track your progress, all in one app for athletes, coaches and organizers.</p>
   <div class="cta">
-    <a class="btn btn-green" href="#features">Explore features</a>
-    <a class="btn btn-ghost" href="/tournament/">Open Tournament Manager</a>
+    <a class="btn btn-accent" href="#features">Explore features</a>
+    <a class="btn btn-onband" href="/tournament/">Open Tournament Manager</a>
   </div>
   <p class="platforms">Available on iPhone · Android app in testing · Tournament Manager on the web</p>
-</header>
+</div><div class="hero-mark"><img src="/assets/ab-mark.png" alt="AthletesBridge" width="132" height="132"/></div></div></header>
 
-<main>
+<main class="wrap">
 
   <!-- ── New features ── -->
-  <section class="new-wrap" id="new">
+  <section class="section" id="new">
     <div class="section-head">
       <div class="eyebrow">Version 2.3</div>
       <h2>New features <span class="badge">New</span></h2>
@@ -291,51 +101,39 @@
     </div>
     <div class="new-grid">
       <div class="new-item">
-        <div class="ico">🏆</div>
         <div><h3>Tournament detail &amp; live brackets</h3><p>Full tournament pages with native, in-app brackets that stay in sync with the web Tournament Manager.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">🤝</div>
         <div><h3>Smarter partner search</h3><p>Find a doubles or mixed partner for an upcoming tournament, with better matching.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">🔁</div>
         <div><h3>Recurring &amp; paid club events</h3><p>Clubs can schedule repeating sessions and charge an entry fee, with a waitlist when spots fill up.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">💸</div>
         <div><h3>One-tap Venmo payments</h3><p>Prefilled Venmo links for the right amount and note. Organizers confirm self-reported payments.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">📈</div>
         <div><h3>Earnings &amp; spending forecaster</h3><p>Coaches see projected earnings and athletes see projected spending, weekly or monthly.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">⏱️</div>
         <div><h3>Session timer</h3><p>Time a session live, keep it running while you use other apps, and log it when you finish.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">📝</div>
         <div><h3>Shared session logs</h3><p>Coaches log what was covered and track metrics over time, and clients can see their progress.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">🗓️</div>
         <div><h3>Weekly calendar view</h3><p>A detailed week grid with availability chips for each day, so open slots are easy to spot.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">🔄</div>
         <div><h3>Recurring bookings</h3><p>Book the same weekly lesson once, with coach-agreed rates and a clear cancellation policy.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">📍</div>
         <div><h3>Explore map &amp; venue photos</h3><p>Browse courts, coaches and venues on a map. Every booking now has a confirmed location.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">📷</div>
         <div><h3>Photos in chat</h3><p>Share photos in conversations, and hide chats you no longer need.</p></div>
       </div>
       <div class="new-item">
-        <div class="ico">🤖</div>
         <div><h3>Android app</h3><p>A full Android version that works seamlessly with iPhone users. Now in testing.</p></div>
       </div>
     </div>
@@ -366,7 +164,7 @@
     <div class="grid">
 
       <div class="card">
-        <div class="card-top"><div class="ico">🔎</div><h3>Find &amp; book coaches</h3></div>
+        <div class="card-top"><h3>Find &amp; book coaches</h3></div>
         <p class="sub">Search the coach directory and book in a few taps.</p>
         <ul>
           <li>Filter coaches by sport, goals, availability and rate</li>
@@ -379,7 +177,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">📋</div><h3>Coach tools</h3></div>
+        <div class="card-top"><h3>Coach tools</h3></div>
         <p class="sub">Run your coaching business from your phone.</p>
         <ul>
           <li>Set weekly availability and away time</li>
@@ -392,7 +190,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">💳</div><h3>Payments &amp; insights</h3></div>
+        <div class="card-top"><h3>Payments &amp; insights</h3></div>
         <p class="sub">Know who has paid and what's coming in.</p>
         <ul>
           <li>Track paid and unpaid status for each booking</li>
@@ -404,7 +202,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">🏆</div><h3>Tournaments</h3></div>
+        <div class="card-top"><h3>Tournaments</h3></div>
         <p class="sub">From local events to season-long series.</p>
         <ul>
           <li>Browse upcoming tournaments</li>
@@ -417,7 +215,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">👥</div><h3>Clubs &amp; events</h3></div>
+        <div class="card-top"><h3>Clubs &amp; events</h3></div>
         <p class="sub">Keep your club organized and engaged.</p>
         <ul>
           <li>Create clubs and manage members and admins</li>
@@ -429,7 +227,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">🏸</div><h3>Racket stringing</h3></div>
+        <div class="card-top"><h3>Racket stringing</h3></div>
         <p class="sub">Book your restring with a local stringer.</p>
         <ul>
           <li>Browse stringers and their services</li>
@@ -440,7 +238,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">📍</div><h3>Places &amp; players</h3></div>
+        <div class="card-top"><h3>Places &amp; players</h3></div>
         <p class="sub">Find where to play and who to play with.</p>
         <ul>
           <li>Places to play with photos, details and distance</li>
@@ -451,7 +249,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">💬</div><h3>Messaging &amp; alerts</h3></div>
+        <div class="card-top"><h3>Messaging &amp; alerts</h3></div>
         <p class="sub">Stay in touch with your coach, club and partners.</p>
         <ul>
           <li>In-app chat with photo sharing</li>
@@ -462,7 +260,7 @@
       </div>
 
       <div class="card">
-        <div class="card-top"><div class="ico">🎯</div><h3>Goals &amp; progress</h3></div>
+        <div class="card-top"><h3>Goals &amp; progress</h3></div>
         <p class="sub">Train with a plan and see how you're improving.</p>
         <ul>
           <li>Set training goals on your profile</li>
@@ -526,25 +324,25 @@
     </div>
     <div class="team">
       <div class="member">
-        <div class="avatar"><img src="team-hern.jpg" alt="Hern Wong" width="84" height="84" loading="lazy" /></div>
+        <div class="member-photo"><img src="team-hern.jpg" alt="Hern Wong" width="84" height="84" loading="lazy" /></div>
         <h3>Hern Wong</h3>
         <span class="role">Founder</span>
         <p class="bio"><strong>Software Engineer @ Optum</strong><br />MS Management, University of Illinois Urbana-Champaign<br />BS Computer Science, University of Wisconsin–Madison</p>
       </div>
       <div class="member">
-        <div class="avatar"><img src="team-ben.jpg" alt="Ben Chua" width="84" height="84" loading="lazy" /></div>
+        <div class="member-photo"><img src="team-ben.jpg" alt="Ben Chua" width="84" height="84" loading="lazy" /></div>
         <h3>Ben Chua</h3>
         <span class="role">Co-Founder</span>
         <p class="bio"><strong>Business Analyst @ Kingsbay Group</strong><br />Former Sales Engineer @ Keyence<br />BS Marketing, University of Minnesota</p>
       </div>
       <div class="member">
-        <div class="avatar"><img src="team-cindy.jpg" alt="Cindy Li" width="84" height="84" loading="lazy" /></div>
+        <div class="member-photo"><img src="team-cindy.jpg" alt="Cindy Li" width="84" height="84" loading="lazy" /></div>
         <h3>Cindy Li</h3>
         <span class="role">Co-Founder</span>
         <p class="bio"><strong>Custody Operations Manager, User Experience &amp; Platform Readiness @ U.S. Bank</strong><br />MS Analytics, Georgia Institute of Technology<br />BS, Carlson School of Management, University of Minnesota</p>
       </div>
       <div class="member">
-        <div class="avatar"><img src="team-xiaoyi.jpg" alt="Xiaoyi Xiao" width="84" height="84" loading="lazy" /></div>
+        <div class="member-photo"><img src="team-xiaoyi.jpg" alt="Xiaoyi Xiao" width="84" height="84" loading="lazy" /></div>
         <h3>Xiaoyi Xiao</h3>
         <span class="role">Tech Lead</span>
         <p class="bio"><strong>Former Software Engineer @ Star Tribune</strong><br />MS Computer Science, Johns Hopkins University<br />BS Computer Science, University of Minnesota</p>
@@ -556,21 +354,17 @@
     <h2>Connect. Train. <em>Achieve.</em></h2>
     <p>Questions or feedback? We'd love to hear from you.</p>
     <div class="cta">
-      <a class="btn btn-green" href="/support/">Contact support</a>
-      <a class="btn btn-ghost" href="/tournament/">Tournament Manager</a>
+      <a class="btn btn-primary" href="/support/">Contact support</a>
+      <a class="btn btn-secondary" href="/tournament/">Tournament Manager</a>
     </div>
   </div>
 
 </main>
 
-<footer>
-  <nav>
-    <a href="/support/">Support</a>
-    <a href="/privacy/">Privacy Policy</a>
-    <a href="/terms/">Terms of Use</a>
-  </nav>
-  © 2026 AthletesBridge
-</footer>
+<footer class="footer"><div class="footer-in">
+  <span class="grow">© 2026 AthletesBridge</span>
+  <a href="/">Tournaments</a><a href="/info">The app</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a>
+</div></footer>
 
 </body>
 </html>
