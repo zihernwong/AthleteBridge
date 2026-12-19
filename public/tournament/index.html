@@ -13,6 +13,7 @@
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-functions-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
     :root{--green:#8DC63F;--green-dk:#72a030;--blue:#2D5A7B;--blue-dk:#234a66;--bg:#eef2f7;--text:#1a1a2e;--muted:#6b7280;--border:#e5e7eb;}
@@ -268,6 +269,10 @@
     .rat-bar-wrap{margin-bottom:12px;}
     .rat-bar-track{background:#e5e7eb;border-radius:6px;height:10px;overflow:hidden;margin-top:3px;}
     .rat-bar-fill{height:100%;border-radius:6px;transition:width .6s ease;}
+    .lock-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:14px}
+    .lock-banner b{font-weight:700}
+    .pw-hint{font-size:12px;color:var(--muted);margin-top:4px}
+    .org-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--border);font-size:14px}
     .error-msg{color:#ef4444;font-size:13px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:8px 12px;}
     .divider{border:none;border-top:1px solid var(--border);margin:16px 0;}
 
@@ -406,6 +411,10 @@ firebase.initializeApp({
 });
 const db = firebase.firestore();
 const auth = firebase.auth();
+const fx = firebase.app().functions('us-central1');
+// Calls a Cloud Function; its error message is already written for the user.
+const callFn = (name, data) => fx.httpsCallable(name)(data).then(r => r.data);
+const fnMsg = e => (e && e.message && e.code !== 'internal') ? e.message : 'Something went wrong. Please try again.';
 const COL = 'webTournaments';
 const col = () => db.collection(COL);
 const docRef = id => col().doc(id);
@@ -592,6 +601,11 @@ let tRegs=[], unsubRegs=null, regsFor=null;
 function isOrganizer(){ return !!(currentUser&&myProfile&&(myProfile.roles||[]).includes(ORGANIZER_ROLE)); }
 function canManage(t){ return !!(currentUser&&t&&(t.createdBy===currentUser.uid||(t.organizerUIDs||[]).includes(currentUser.uid))); }
 function isOwnerOf(t){ return !!(currentUser&&t&&t.createdBy===currentUser.uid); }
+// Results lock: once a tournament has started any organizer can lock it; only its creator can unlock.
+function isLocked(t){ return !!(t&&t.resultsLocked); }
+function canEdit(t){ return canManage(t)&&!isLocked(t); }
+const LOCKED_MSG='Results are locked. Only the tournament creator can unlock them.';
+function lockedGuard(){ if(isLocked(localT)){ toast(LOCKED_MSG); return true; } return false; }
 async function setOrganizerRole(on){
   if(!currentUser){ goAuth(); return false; }
   await getOrCreateProfile(currentUser);
@@ -655,6 +669,7 @@ function getTView() {
 
 // Save event-specific changes back to localT + Firestore
 async function saveED(changes) {
+  if (isLocked(localT)) { toast(LOCKED_MSG); throw new Error('locked'); }
   let updated;
   if (curEvent && localT.events && localT.events.length > 0) {
     const curEd = getED(localT);
@@ -1480,6 +1495,13 @@ function renderCreate() {
         </div>
         <div class="fg"><label class="lbl">Notes</label><input class="inp" id="tNo" placeholder="Optional"/></div>
 
+        <div class="form-section">Organizer Password</div>
+        <div class="grid2">
+          <div class="fg"><label class="lbl">Password *</label><input class="inp" id="tPw" type="password" minlength="6" maxlength="64" autocomplete="new-password" placeholder="At least 6 characters"/></div>
+          <div class="fg"><label class="lbl">Confirm Password *</label><input class="inp" id="tPw2" type="password" minlength="6" maxlength="64" autocomplete="new-password"/></div>
+        </div>
+        <div class="pw-hint">Co-organizers and volunteers sign in and enter this password to manage the tournament. You can have it emailed to you or change it later.</div>
+
         <div class="form-section">Prizes</div>
         <div class="grid3">
           <div class="fg"><label class="lbl">🥇 1st Place</label><input class="inp" id="p1" placeholder="e.g. Gold Medal + $500"/></div>
@@ -1502,6 +1524,9 @@ async function createT() {
   if (!name){ toast('Tournament name is required'); return; }
   const checked = [...document.querySelectorAll('input[name="events"]:checked')].map(cb=>cb.value);
   if (!checked.length){ toast('Select at least one event category'); return; }
+  const pw = document.getElementById('tPw').value, pw2 = document.getElementById('tPw2').value;
+  if (pw.length < 6 || pw.length > 64){ toast('The organizer password must be 6 to 64 characters'); return; }
+  if (pw !== pw2){ toast('The passwords do not match'); return; }
 
   // Init empty event data for each selected event
   const eventData = {};
@@ -1531,11 +1556,14 @@ async function createT() {
     status: 'setup',
     created: Date.now()
   };
-  await newDoc.set(t);
+  try { await newDoc.set(t); } catch(e) { saveErr(e); return; }
+  let pwSet = true;
+  try { await callFn('setTournamentPassword', { tournamentId: t.id, password: pw }); }
+  catch(e) { pwSet = false; toast('Tournament created, but the password was not saved: ' + fnMsg(e)); }
   curEvent = checked[0];
   goTournament(t.id);
   curTab = 'players';
-  toast('Tournament created!');
+  if (pwSet) toast('Tournament created!');
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1617,14 +1645,19 @@ function renderTournament() {
         <button class="btn btn-sm btn-ghost" onclick="copyLink()">🔗 Share</button>
         <button class="btn btn-sm btn-ghost" onclick="goSpectator('${t.id}')">📺 Live</button>
         <button class="btn btn-sm btn-ghost" onclick="window.print()">🖨️ Print</button>
+        ${canManage(t)&&!isLocked(t)&&t.status!=='setup'?`<button class="btn btn-sm btn-ghost" onclick="lockResults()">🔒 Lock Results</button>`:''}
+        ${isOwnerOf(t)?`<button class="btn btn-sm btn-ghost" onclick="openPwModal()">🔑 Password</button>`:''}
+        ${!canManage(t)?`<button class="btn btn-sm btn-ghost" onclick="openJoinModal()">🔑 Organizer Access</button>`:''}
         ${isOwnerOf(t)?`<button class="btn btn-sm btn-danger" onclick="confirmDelete('${t.id}')">Delete</button>`:''}
       </div>
     </div>
+    ${isLocked(t)?`<div class="lock-banner">🔒 <span><b>Results are locked.</b> ${t.lockedAt?'Locked '+new Date(t.lockedAt).toLocaleString()+(t.lockedBy&&t.lockedBy!==currentUser?.uid?' by '+(t.lockedBy===t.createdBy?'the tournament creator':esc(t.organizerInfo?.[t.lockedBy]?.name||'an organizer')):'')+'. ':''}${isOwnerOf(t)?'':'Only the tournament creator can unlock them.'}</span>${isOwnerOf(t)?`<button class="btn btn-sm btn-outline" onclick="unlockResults()">Unlock</button>`:''}</div>`:''}
     ${prizesBar}
     ${evSelector}
     ${champion}
     <div class="tabs">${tabs.map(tb=>`<button class="tab ${curTab===tb.id?'active':''}" onclick="switchTab('${tb.id}')">${tb.label}</button>`).join('')}</div>
     ${content}`;
+  afterTournamentRender(t);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1897,7 +1930,7 @@ function genRR(players){
 }
 
 async function startBracket(){
-  if(!canManage(localT))return;
+  if(!canManage(localT)||lockedGuard())return;
   const ed=getED(localT);
   if(!ed.players||ed.players.length<2){toast('Need at least 2 players');return;}
   let bracket;
@@ -1918,7 +1951,7 @@ function matchWinFromSets(sets,p1id,p2id){const{w1,w2}=setsWon(sets);if(w1>=2)re
 function setsDisplay(m){return(m.sets||[]).filter(s=>s.s1!==null&&s.s2!==null).map(s=>`${s.s1}–${s.s2}`).join(', ');}
 
 function openModal(tId,mId){
-  if(!canManage(localT))return;
+  if(!canManage(localT)||lockedGuard())return;
   const t=getTView();if(!t||!t.bracket)return;
   const m=t.bracket.matches.find(x=>x.id===mId);if(!m)return;
   const p1=t.players.find(p=>p.id===m.p1),p2=t.players.find(p=>p.id===m.p2);
@@ -2085,7 +2118,7 @@ function checkDone(ed){
 // ═══════════════════════════════════════════════════════════
 function bracketTab(t){
   if(!t.bracket){
-    const ready=t.status==='setup'&&t.players.length>=2&&canManage(localT);
+    const ready=t.status==='setup'&&t.players.length>=2&&canEdit(localT);
     return `<div class="empty"><div class="ico">📋</div><h3>No Bracket Yet</h3><p>${ready?`${t.players.length} players ready.`:'Add at least 2 players first.'}</p>${ready?`<button class="btn btn-primary" onclick="startBracket()">Generate Bracket</button>`:`<button class="btn btn-outline" onclick="switchTab('players')">Add Players</button>`}</div>`;
   }
   if(t.bracket.fmt==='RR')return rrView(t);
@@ -2133,7 +2166,7 @@ function elimView(t){
     if(gf.length){html+=`<span class="sec-lbl lbl-gf">Grand Final</span><div class="bracket">`;html+=renderRound(t,gf,()=>'Grand Final');html+='</div>';}
   }
   html+='</div>';
-  if(t.status==='active')html+=`<p style="text-align:center;font-size:12px;color:var(--muted);margin-top:6px">Click any match to enter scores · Best of 3 sets to 21</p>`;
+  if(t.status==='active'&&canEdit(localT))html+=`<p style="text-align:center;font-size:12px;color:var(--muted);margin-top:6px">Click any match to enter scores · Best of 3 sets to 21</p>`;
   return html;
 }
 
@@ -2185,7 +2218,7 @@ function registerTab(t) {
     const evLabel=curEvent?(EVENTS[curEvent]||curEvent):'';
     return `<div class="empty"><div class="ico">📝</div><h3>Register${evLabel?' for '+esc(evLabel):''}</h3>
       <p>Send a request to join. The organizer approves each one.</p>
-      ${t.status==='setup'||!getED(t).bracket?`<button class="btn btn-primary" onclick="showPublicRegForm()">Request to Join</button>`:'<p>Registration has closed: the draw is out.</p>'}</div>`;
+      ${isLocked(t)?'<p>Registration is closed: results are locked.</p>':t.status==='setup'||!getED(t).bracket?`<button class="btn btn-primary" onclick="showPublicRegForm()">Request to Join</button>`:'<p>Registration has closed: the draw is out.</p>'}</div>`;
   }
   const regs = regsForEvent();
   const pending = regs.filter(r=>r.status==='pending');
@@ -2230,6 +2263,7 @@ function registerTab(t) {
 }
 
 async function approveReg(rid) {
+  if (lockedGuard()) return;
   const ed=getED(localT);
   const r=tRegs.find(x=>x.id===rid);if(!r)return;
   const ref=regCol(localT.id).doc(rid);
@@ -2258,6 +2292,7 @@ async function rejectReg(rid) {
 }
 
 async function approveAllRegs() {
+  if (lockedGuard()) return;
   const pending=regsForEvent().filter(r=>r.status==='pending');
   for(const r of pending)await approveReg(r.id);
   toast(`Approved ${pending.length} registrations`);
@@ -2266,6 +2301,7 @@ async function approveAllRegs() {
 // Public registration (triggered from URL param or button on public view)
 function showPublicRegForm() {
   if(!localT){toast('No tournament loaded');return;}
+  if(isLocked(localT)){toast('Registration is closed: results are locked.');return;}
   const evLabel=curEvent?(EVENTS[curEvent]||curEvent):'';
   document.getElementById('scoreModal').style.display='none';
   // Reuse overlay
@@ -2428,6 +2464,136 @@ function closeQR(){document.getElementById('qrModal').style.display='none';}
 // ═══════════════════════════════════════════════════════════
 //  UTILS
 // ═══════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
+//  TOURNAMENT PASSWORD, ORGANIZER ACCESS, RESULTS LOCK
+// ═══════════════════════════════════════════════════════════
+// Emailed recovery links open ?id=…&changePassword=1
+let wantChangePw = new URLSearchParams(location.search).get('changePassword')==='1';
+
+function afterTournamentRender(t){
+  if (document.getElementById('pwOverlay')) return;
+  if (wantChangePw && t.id===new URLSearchParams(location.search).get('id')) {
+    if (!currentUser) { toast('Sign in as the tournament creator to change its password'); return; }
+    wantChangePw = false;
+    if (isOwnerOf(t)) openPwModal(); else toast('Only the tournament creator can change its password');
+    return;
+  }
+  // Every tournament needs a password: its creator is asked for one until it's set.
+  if (isOwnerOf(t) && !t.hasPassword) openPwModal(true);
+}
+
+function pwOverlay(html){
+  document.getElementById('pwOverlay')?.remove();
+  const o=document.createElement('div');
+  o.className='overlay';o.id='pwOverlay';o.style.zIndex='1100';
+  o.innerHTML=`<div class="modal" style="max-width:420px">${html}</div>`;
+  document.body.appendChild(o);
+  setTimeout(()=>o.querySelector('input')?.focus(),50);
+  return o;
+}
+function closePw(){ document.getElementById('pwOverlay')?.remove(); }
+function pwErr(m){ const e=document.getElementById('pwErr'); if(e){ e.textContent=m; e.style.display=m?'block':'none'; } }
+
+// Owner: set (forced when missing) or change the password, email it, manage co-organizers.
+function openPwModal(forced=false){
+  const t=localT; if(!t||!isOwnerOf(t))return;
+  const others=(t.organizerUIDs||[]).filter(u=>u!==t.createdBy);
+  const orgList=others.length?others.map(u=>`<div class="org-row"><span>${esc(t.organizerInfo?.[u]?.name||'Organizer')}</span><button class="btn btn-sm btn-outline" onclick="removeOrganizer('${esc(u)}')">Remove</button></div>`).join('')
+    :'<div class="pw-hint">No co-organizers yet. Share the password with people who should manage this tournament.</div>';
+  pwOverlay(`
+    <div class="modal-title">${forced?'Set a tournament password':'Tournament password'}</div>
+    <div class="modal-sub">${forced?'Every tournament needs a password. Co-organizers and volunteers sign in and enter it to manage this tournament.':esc(t.name)}</div>
+    <div id="pwErr" class="error-msg" style="display:none;margin-bottom:10px"></div>
+    <div class="fg"><label class="lbl">${forced?'Password':'New password'}</label><input class="inp" id="pwNew" type="password" minlength="6" maxlength="64" autocomplete="new-password" placeholder="At least 6 characters"/></div>
+    <div class="fg"><label class="lbl">Confirm password</label><input class="inp" id="pwNew2" type="password" minlength="6" maxlength="64" autocomplete="new-password"/></div>
+    ${!forced&&others.length?`<label style="display:flex;gap:8px;align-items:center;font-size:14px;margin-bottom:10px"><input type="checkbox" id="pwKick"/> Also remove everyone who joined with the old password</label>`:''}
+    <div class="modal-actions">
+      ${forced?`<button class="btn btn-outline" onclick="closePw();goList()">← All Tournaments</button>`:`<button class="btn btn-outline" onclick="closePw()">Close</button>`}
+      <button class="btn btn-primary" id="pwSave" onclick="savePassword(${forced})">${forced?'Set Password':'Change Password'}</button>
+    </div>
+    ${!forced?`
+      <div class="form-section" style="margin-top:18px">Forgot it?</div>
+      <div class="pw-hint" style="margin-bottom:8px">We'll email the current password to the address on your account.</div>
+      <button class="btn btn-sm btn-outline" id="pwMail" onclick="emailPassword()">✉️ Email me the password</button>
+      <div class="form-section" style="margin-top:18px">Co-organizers</div>
+      ${orgList}`:''}
+  `);
+}
+
+async function savePassword(forced){
+  const pw=document.getElementById('pwNew').value, pw2=document.getElementById('pwNew2').value;
+  if(pw.length<6||pw.length>64) return pwErr('The password must be 6 to 64 characters.');
+  if(pw!==pw2) return pwErr('The passwords do not match.');
+  const btn=document.getElementById('pwSave'); btn.disabled=true; pwErr('');
+  try{
+    await callFn('setTournamentPassword',{tournamentId:localT.id,password:pw,removeOrganizers:!!document.getElementById('pwKick')?.checked});
+    closePw(); toast(forced?'Password set':'Password changed');
+  }catch(e){ pwErr(fnMsg(e)); btn.disabled=false; }
+}
+
+async function emailPassword(){
+  const btn=document.getElementById('pwMail'); btn.disabled=true; pwErr('');
+  try{
+    const r=await callFn('emailTournamentPassword',{tournamentId:localT.id});
+    btn.textContent='✉️ Sent to '+(r.sentTo||'your email');
+  }catch(e){ pwErr(fnMsg(e)); btn.disabled=false; }
+}
+
+async function removeOrganizer(uid){
+  try{
+    await docRef(localT.id).update({
+      organizerUIDs: firebase.firestore.FieldValue.arrayRemove(uid),
+      ['organizerInfo.'+uid]: firebase.firestore.FieldValue.delete()
+    });
+    toast('Co-organizer removed');
+    setTimeout(()=>openPwModal(),300);
+  }catch(e){ saveErr(e); }
+}
+
+// Co-organizers and volunteers: sign in, then enter the password.
+function openJoinModal(){
+  const t=localT; if(!t)return;
+  if(!currentUser){
+    pwOverlay(`<div class="modal-title">Organizer access</div>
+      <div class="modal-sub">Sign in or create a free account first, then enter the tournament password to help run ${esc(t.name)}.</div>
+      <div class="modal-actions"><button class="btn btn-outline" onclick="closePw()">Cancel</button><button class="btn btn-primary" onclick="closePw();goAuth()">Sign In</button></div>`);
+    return;
+  }
+  pwOverlay(`<div class="modal-title">Organizer access</div>
+    <div class="modal-sub">Enter the password the organizer gave you to help run ${esc(t.name)}.</div>
+    <div id="pwErr" class="error-msg" style="display:none;margin-bottom:10px"></div>
+    <div class="fg"><label class="lbl">Tournament password</label><input class="inp" id="pwJoin" type="password" maxlength="64" autocomplete="off" onkeydown="if(event.key==='Enter')joinAsOrganizer()"/></div>
+    <div class="modal-actions"><button class="btn btn-outline" onclick="closePw()">Cancel</button><button class="btn btn-primary" id="pwJoinBtn" onclick="joinAsOrganizer()">Get Access</button></div>`);
+}
+
+async function joinAsOrganizer(){
+  const pw=document.getElementById('pwJoin').value;
+  if(!pw) return pwErr('Enter the password.');
+  const btn=document.getElementById('pwJoinBtn'); btn.disabled=true; pwErr('');
+  try{
+    await callFn('joinTournamentAsOrganizer',{tournamentId:localT.id,password:pw});
+    if(myProfile){ myProfile.roles=[...new Set([...(myProfile.roles||[]),ORGANIZER_ROLE])]; }
+    closePw(); toast("You're now an organizer of this tournament");
+  }catch(e){ pwErr(fnMsg(e)); btn.disabled=false; }
+}
+
+function lockResults(){
+  const t=localT; if(!t||!canManage(t))return;
+  pwOverlay(`<div class="modal-title">Lock results?</div>
+    <div class="modal-sub">Scores, brackets, players and registrations for ${esc(t.name)} will be frozen for everyone, including organizers. ${isOwnerOf(t)?'You can unlock them later.':'Only the tournament creator can unlock them.'}</div>
+    <div class="modal-actions"><button class="btn btn-outline" onclick="closePw()">Cancel</button><button class="btn btn-primary" onclick="setLock(true)">🔒 Lock Results</button></div>`);
+}
+function unlockResults(){ setLock(false); }
+async function setLock(on){
+  closePw();
+  try{
+    await docRef(localT.id).update(on
+      ? { resultsLocked:true, lockedAt:Date.now(), lockedBy:currentUser.uid }
+      : { resultsLocked:false, lockedAt:null, lockedBy:null });
+    toast(on?'Results locked':'Results unlocked');
+  }catch(e){ toast(e&&e.code==='permission-denied'?(on?'Results can be locked once the tournament has started':'Only the tournament creator can unlock results'):"Couldn't save: "+(e&&e.message||e)); }
+}
+
 async function confirmDelete(id){
   if(!confirm(`Delete "${localT?.name}"? This cannot be undone.`))return;
   await deleteT(id);goList();toast('Tournament deleted');

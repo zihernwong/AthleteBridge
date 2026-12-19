@@ -1,4 +1,4 @@
-const CACHE = 'ab-tournament-v3';
+const CACHE = 'ab-tournament-v4';
 const PRECACHE = ['/tournament/', '/stripe/AthleteBridgeLogo.png'];
 
 self.addEventListener('install', e => {

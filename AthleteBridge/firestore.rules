@@ -1,19 +1,325 @@
 rules_version = '2';
 
+// AthleteBridge Firestore rules: the iOS and Android apps, athletesbridge.com (Tournament Manager, event
+// sign-up/admin pages, CLT inventory) and the Stripe extension share this database. Cloud Functions use
+// the Admin SDK and are not bound by these rules.
+//
+// Anything not matched below is denied. Reads of public-ish app data (profiles, clubs, events, bookings
+// for availability) stay open to signed-in users; writes are limited to the owner or the people involved.
+// Field names come in two casings (iOS writes PascalCase, Android camelCase, often both), so ownership
+// checks accept either.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function signedIn() { return request.auth != null; }
+    // ── Helpers ────────────────────────────────────────────────────────────────────────────────────
 
-    // The Tournament Organizer role: chosen at sign-up on athletesbridge.com (or turned on later
-    // from the player's own profile), stored in webPlayers/{uid}.roles.
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isMe(uid) { return signedIn() && me() == uid; }
+    function docPath(coll, id) { return /databases/$(database)/documents/$(coll)/$(id); }
+    function myRefs() { return [docPath('coaches', me()), docPath('clients', me())]; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function onlyChanges(keys) { return changed().hasOnly(keys); }
+    // A map field where the writer added, changed or removed only their own entry.
+    function onlyOwnEntry(field) {
+      return request.resource.data.get(field, {}).diff(resource.data.get(field, {})).affectedKeys().hasOnly([me()]);
+    }
+
+    // Someone in a booking (top-level or a participant's copy), in any of the field spellings the apps use.
+    function inBooking(b, uid) {
+      return b.get('clientID', '') == uid || b.get('coachID', '') == uid || b.get('creatorID', '') == uid
+        || b.get('ClientID', '') == uid || b.get('CoachID', '') == uid
+        || b.get('ClientID', '') in [docPath('coaches', uid), docPath('clients', uid)]
+        || b.get('CoachID', '') in [docPath('coaches', uid), docPath('clients', uid)]
+        || uid in b.get('clientIDs', []) || uid in b.get('coachIDs', [])
+        || uid in b.get('ClientIDs', []) || uid in b.get('CoachIDs', [])
+        || docPath('clients', uid) in b.get('ClientIDs', []) || docPath('coaches', uid) in b.get('CoachIDs', []);
+    }
+
+    // ── Profiles ───────────────────────────────────────────────────────────────────────────────────
+
+    // coaches/{uid}, clients/{uid}: readable for discovery; only the owner writes. When a client books a
+    // coach, iOS adds the booking to the coach's `calendar`, so others may change that field alone.
+    match /coaches/{uid} {
+      allow read: if signedIn();
+      allow create, delete: if isMe(uid);
+      allow update: if isMe(uid) || (signedIn() && onlyChanges(['calendar']));
+
+      // The coach's copy of each booking: written by whoever in the booking acts on it.
+      match /bookings/{bookingId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && inBooking(request.resource.data, me()) && inBooking(request.resource.data, uid);
+        allow update: if signedIn() && inBooking(resource.data, me());
+        allow delete: if isMe(uid) || (signedIn() && inBooking(resource.data, me()));
+      }
+      // Everything else under a profile (awayTimes, availabilityTemplate, locations…): owner writes.
+      match /{sub}/{doc=**} {
+        allow read: if signedIn();
+        allow write: if isMe(uid) && sub != 'bookings';
+      }
+    }
+
+    match /clients/{uid} {
+      allow read: if signedIn();
+      allow create, update, delete: if isMe(uid);
+
+      match /bookings/{bookingId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && inBooking(request.resource.data, me()) && inBooking(request.resource.data, uid);
+        allow update: if signedIn() && inBooking(resource.data, me());
+        allow delete: if isMe(uid) || (signedIn() && inBooking(resource.data, me()));
+      }
+      match /{sub}/{doc=**} {
+        allow read: if signedIn();
+        allow write: if isMe(uid) && sub != 'bookings';
+      }
+    }
+
+    match /userType/{uid} {
+      allow read: if signedIn();
+      allow write: if isMe(uid);
+    }
+    match /userSettings/{uid} {
+      allow read, write: if isMe(uid);
+    }
+    // Block lists: the app checks whether the other person blocked you, so they're readable.
+    match /userBlocks/{uid} {
+      allow read: if signedIn();
+      allow write: if isMe(uid);
+    }
+    match /playersToPlayWith/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && (id == me() || request.resource.data.get('userId', '') == me());
+      allow update, delete: if signedIn() && (id == me() || resource.data.get('userId', '') == me());
+    }
+
+    // ── Bookings ───────────────────────────────────────────────────────────────────────────────────
+
+    // Readable by signed-in users (booking screens show a coach's taken times); only people in the
+    // booking create or change it.
+    match /bookings/{bookingId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && inBooking(request.resource.data, me());
+      allow update, delete: if signedIn() && inBooking(resource.data, me());
+    }
+    match /sessionLogs/{bookingId} {
+      allow read: if signedIn()
+        && (resource == null || resource.data.get('CoachID', '') == me() || resource.data.get('ClientID', '') == me());
+      allow create: if signedIn() && request.resource.data.get('CoachID', '') == me();
+      allow update: if signedIn() && resource.data.get('CoachID', '') == me();
+    }
+    // Rates a coach and client agreed on: document id is "{coachId}_{clientId}".
+    match /agreedRates/{pairId} {
+      allow read, write: if signedIn() && me() in pairId.split('_');
+    }
+
+    // ── Chat ───────────────────────────────────────────────────────────────────────────────────────
+
+    function inChat(c, chatId) {
+      return me() in c.get('participants', [])
+        || docPath('coaches', me()) in c.get('participantRefs', [])
+        || docPath('clients', me()) in c.get('participantRefs', [])
+        || me() in chatId.split('_');
+    }
+    match /chats/{chatId} {
+      allow read: if signedIn() && (resource == null || inChat(resource.data, chatId));
+      allow create: if signedIn() && inChat(request.resource.data, chatId);
+      allow update: if signedIn() && inChat(resource.data, chatId);
+      allow delete: if false;
+
+      function chat() { return get(/databases/$(database)/documents/chats/$(chatId)).data; }
+      match /messages/{messageId} {
+        allow read: if signedIn() && inChat(chat(), chatId);
+        allow create: if signedIn() && inChat(chat(), chatId) && request.resource.data.get('senderId', '') == me();
+        allow update, delete: if signedIn() && resource.data.get('senderId', '') == me();
+      }
+      match /typing/{uid} {
+        allow read: if signedIn() && inChat(chat(), chatId);
+        allow write: if isMe(uid) && inChat(chat(), chatId);
+      }
+    }
+
+    // ── Notifications ──────────────────────────────────────────────────────────────────────────────
+
+    // Anyone signed in can drop a notification in someone's inbox (the Cloud Function pushes it);
+    // only the recipient reads or clears their inbox.
+    match /pendingNotifications/{recipient} {
+      allow read, write: if isMe(recipient);
+      match /notifications/{notifId} {
+        allow create: if signedIn();
+        allow read, update, delete: if isMe(recipient);
+      }
+    }
+
+    // ── Clubs and events ───────────────────────────────────────────────────────────────────────────
+
+    // Club admins: the `admins` map; a club with no admins is run by its contact or creator.
+    function isClubAdmin(place) {
+      return signedIn() && (
+        me() in place.get('admins', {})
+        || (place.get('admins', {}).size() == 0
+            && (place.get('contactUid', '') == me() || place.get('createdBy', '') == me())));
+    }
+    function clubAdminOf(placeId) {
+      return placeId is string && placeId != ''
+        && exists(/databases/$(database)/documents/placesToPlay/$(placeId))
+        && isClubAdmin(get(/databases/$(database)/documents/placesToPlay/$(placeId)).data);
+    }
+
+    function hasClubAdminRole() {
+      return exists(docPath('userType', me()))
+        && 'PlacesToPlayContact' in get(docPath('userType', me())).data.get('additionalTypes', []);
+    }
+    // Adds only the caller to admins (and members); takes the legacy contact fields only if they're empty.
+    function claimsSelf() {
+      return onlyChanges(['admins', 'members', 'contactUid', 'contactName'])
+        && onlyOwnEntry('admins') && onlyOwnEntry('members')
+        && me() in request.resource.data.get('admins', {})
+        && (!changed().hasAny(['contactUid', 'contactName'])
+            || (resource.data.get('contactUid', '') == '' && request.resource.data.get('contactUid', '') == me()));
+    }
+
+    match /placesToPlay/{placeId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.get('createdBy', '') == me();
+      allow update: if isClubAdmin(resource.data)
+        // Becoming an admin (yourself only): any club for a user with the Club Admin role, as on iOS,
+        // or a club nobody runs yet, as on Android.
+        || (signedIn() && (hasClubAdminRole() || resource.data.get('admins', {}).size() == 0) && claimsSelf())
+        // Members ask to join or leave: only their own entry.
+        || (signedIn() && onlyChanges(['pendingMembers', 'members'])
+            && onlyOwnEntry('pendingMembers') && onlyOwnEntry('members'));
+      allow delete: if isClubAdmin(resource.data);
+
+      match /announcements/{announcementId} {
+        allow read: if signedIn();
+        allow write: if clubAdminOf(placeId);
+      }
+    }
+
+    // Drop-in events: the creator or the club's admins manage one; anyone may change only the sign-up
+    // fields (signing up, joining the waitlist, dropping out).
+    function managesEvent(ev) { return signedIn() && (ev.get('createdBy', '') == me() || clubAdminOf(ev.get('placeId', ''))); }
+    match /signupEvents/{eventId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && (request.resource.data.get('createdBy', '') == me() || clubAdminOf(request.resource.data.get('placeId', '')));
+      allow update: if managesEvent(resource.data)
+        || (signedIn() && onlyChanges(['signups', 'waitlist', 'signupCount', 'updatedAt']));
+      allow delete: if managesEvent(resource.data);
+    }
+    // No-show warnings: marked by club admins or coaches (event organizers); readable when signing up.
+    match /noShowRecords/{recordId} {
+      allow read: if signedIn();
+      allow write: if signedIn()
+        && (clubAdminOf(request.resource.data.get('placeId', '')) || exists(/databases/$(database)/documents/coaches/$(me())));
+    }
+
+    // App tournaments (partner matching): the creator manages one; others add or change their own entry.
+    match /tournaments/{tournamentId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.get('createdBy', '') == me();
+      allow update: if (signedIn() && resource.data.get('createdBy', '') == me())
+        || (signedIn() && onlyChanges(['participants']) && onlyOwnEntry('participants'));
+      allow delete: if signedIn() && resource.data.get('createdBy', '') == me();
+    }
+
+    // ── Stringing ──────────────────────────────────────────────────────────────────────────────────
+
+    function ownsStringer(s, id) { return s.get('userId', '') == me() || s.get('createdBy', '') == me() || id == me(); }
+    match /stringers/{stringerId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && ownsStringer(request.resource.data, stringerId);
+      allow update, delete: if signedIn() && ownsStringer(resource.data, stringerId);
+    }
+    function isBuyer(o) { return o.get('createdBy', '') == me() || o.get('clientId', '') == me() || o.get('buyerId', '') == me(); }
+    function isStringerFor(o) {
+      return o.get('stringerUserId', '') == me() || o.get('stringerId', '') == me()
+        || (o.get('stringerId', '') is string && o.get('stringerId', '') != ''
+            && exists(/databases/$(database)/documents/stringers/$(o.stringerId))
+            && ownsStringer(get(/databases/$(database)/documents/stringers/$(o.stringerId)).data, o.stringerId));
+    }
+    match /stringerOrders/{orderId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.get('createdBy', '') == me();
+      allow update: if signedIn() && (isBuyer(resource.data) || isStringerFor(resource.data));
+      allow delete: if signedIn() && isBuyer(resource.data);
+    }
+
+    // ── Reviews ────────────────────────────────────────────────────────────────────────────────────
+
+    // Older reviews name the reviewer only in ClientID (a uid or a clients/ reference).
+    function isReviewer(r) {
+      return r.get('reviewerId', '') == me() || r.get('ClientID', '') == me() || r.get('ClientID', '') == docPath('clients', me());
+    }
+    match /reviews/{reviewId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.get('reviewerId', '') == me();
+      allow update, delete: if signedIn() && isReviewer(resource.data);
+    }
+    match /stringerReviews/{reviewId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.get('createdBy', '') == me();
+      allow update, delete: if signedIn() && resource.data.get('createdBy', '') == me();
+    }
+
+    // ── Shared pick lists ──────────────────────────────────────────────────────────────────────────
+
+    // Lists users add to as they type (locations, goals) or that the app seeds when empty (subjects).
+    // Anyone signed in can add an entry; nobody can rewrite or remove one from the app.
+    match /subjects/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn();
+    }
+    match /locations/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn();
+    }
+    match /goals/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn();
+    }
+
+    // ── Write-only inboxes ─────────────────────────────────────────────────────────────────────────
+
+    match /feedback/{id} {
+      allow create: if signedIn() && request.resource.data.get('userId', '') == me();
+    }
+    match /reports/{id} {
+      allow create: if signedIn() && request.resource.data.get('reporterId', '') == me();
+    }
+
+    // ── Payments (Stripe extension) and personal web apps ──────────────────────────────────────────
+
+    match /customers/{uid} {
+      allow read: if isMe(uid);
+      match /checkout_sessions/{id} {
+        allow read, create: if isMe(uid);
+      }
+      match /subscriptions/{id} {
+        allow read: if isMe(uid);
+      }
+      match /payments/{id} {
+        allow read: if isMe(uid);
+      }
+    }
+    // CLT card inventory (athletesbridge.com/clt): each user's own data.
+    match /users/{uid}/{doc=**} {
+      allow read, write: if isMe(uid);
+    }
+
+    // ── Tournament Manager (athletesbridge.com) ────────────────────────────────────────────────────
+
+    // The Tournament Organizer role: chosen at sign-up (or turned on later from the player's own
+    // profile), stored in webPlayers/{uid}.roles.
     function isTournamentOrganizer() {
       return signedIn()
         && exists(/databases/$(database)/documents/webPlayers/$(request.auth.uid))
         && 'tournamentOrganizer' in get(/databases/$(database)/documents/webPlayers/$(request.auth.uid)).data.get('roles', []);
     }
 
-    // The owner (createdBy) or a co-organizer (organizerUIDs) of a tournament or series.
+    // The owner (createdBy) or a co-organizer (organizerUIDs) of a tournament or series. Co-organizers
+    // join by entering the tournament password, through the joinTournamentAsOrganizer function.
     function manages(data) {
       return signedIn()
         && (data.get('createdBy', '') == request.auth.uid
@@ -22,33 +328,49 @@ service cloud.firestore {
 
     function owns(data) { return signedIn() && data.get('createdBy', '') == request.auth.uid; }
 
-    // An update may not change the owner, and only the owner may change the co-organizers.
+    // An update may not change the owner or the password flag (only the password functions set it);
+    // only the owner may change the co-organizers or their names.
     function keepsOwnership() {
       return request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
-        && (request.resource.data.get('organizerUIDs', []) == resource.data.get('organizerUIDs', [])
-            || owns(resource.data));
+        && !changed().hasAny(['hasPassword', 'passwordUpdatedAt'])
+        && (owns(resource.data) || !changed().hasAny(['organizerUIDs', 'organizerInfo']));
+    }
+
+    // Locking results: once the tournament has started any organizer can lock it; then nothing changes
+    // until the owner unlocks it. Lock and unlock change only the lock fields.
+    function lockFields() { return ['resultsLocked', 'lockedAt', 'lockedBy']; }
+    function isLocked(data) { return data.get('resultsLocked', false) == true; }
+    function lockRuleOk() {
+      return (!isLocked(resource.data) && !changed().hasAny(lockFields()))
+        || (!isLocked(resource.data) && request.resource.data.get('resultsLocked', false) == true
+            && resource.data.get('status', 'setup') != 'setup' && onlyChanges(lockFields()))
+        || (isLocked(resource.data) && owns(resource.data)
+            && request.resource.data.get('resultsLocked', true) == false && onlyChanges(lockFields()));
     }
 
     function optionalString(data, key, max) {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= max);
     }
 
-    // Web Tournament Manager (athletesbridge.com). Anyone can watch; only its organizers can change it.
+    // Anyone can watch; only its organizers can change it.
     match /webTournaments/{id} {
       allow read: if true;
       allow create: if isTournamentOrganizer()
-        && request.resource.data.get('createdBy', '') == request.auth.uid;
-      allow update: if manages(resource.data) && keepsOwnership();
+        && request.resource.data.get('createdBy', '') == request.auth.uid
+        && !isLocked(request.resource.data)
+        && !('hasPassword' in request.resource.data);
+      allow update: if manages(resource.data) && keepsOwnership() && lockRuleOk();
       allow delete: if owns(resource.data);
 
       // A player's request to join an event, or to link their account to an entry already in it.
-      // Anyone can send one (the shareable registration link works without an account); only the
-      // tournament's organizers, and a signed-in sender for their own requests, can read them,
-      // since they hold names and emails.
+      // Anyone can send one (the shareable registration link works without an account) until results
+      // are locked; only the tournament's organizers, and a signed-in sender for their own requests,
+      // can read them, since they hold names and emails.
       match /registrations/{regId} {
         function tournament() { return get(/databases/$(database)/documents/webTournaments/$(id)).data; }
 
         allow create: if exists(/databases/$(database)/documents/webTournaments/$(id))
+          && !isLocked(tournament())
           && request.resource.data.keys().hasOnly(
                ['type', 'event', 'name', 'email', 'note', 'status', 'playerUID', 'playerId', 'submittedAt'])
           && request.resource.data.type in ['register', 'link']
@@ -67,6 +389,11 @@ service cloud.firestore {
       }
     }
 
+    // Tournament passwords (encrypted) and sign-in attempt counts: Cloud Functions only.
+    match /webTournamentSecrets/{id} {
+      allow read, write: if false;
+    }
+
     // Web Series/Seasons: organizers create them; only the owner changes or deletes one.
     match /webSeries/{id} {
       allow read: if true;
@@ -76,9 +403,9 @@ service cloud.firestore {
       allow delete: if owns(resource.data);
     }
 
-    // Web Player Profiles: public read. A player creates and edits their own profile, and may give
-    // it the Tournament Organizer role but no other role. Results (stats, ratings, history, head to
-    // head) are written by the organizer who enters a score, so organizers may change only those.
+    // Web Player Profiles: public read. A player creates and edits their own profile, and may give it
+    // the Tournament Organizer role but no other role. Results (stats, ratings, history, head to head)
+    // are written by the organizer who enters a score, so organizers may change only those.
     match /webPlayers/{uid} {
       function rolesValid() { return request.resource.data.get('roles', []).hasOnly(['tournamentOrganizer']); }
 
@@ -91,13 +418,6 @@ service cloud.firestore {
                  .hasOnly(['stats', 'ratings', 'history', 'h2h', 'updatedAt']))
       );
       allow delete: if signedIn() && request.auth.uid == uid;
-    }
-
-    // All other collections: authenticated users only. The web collections above are left out:
-    // rules allow a request if any matching rule does, so this one would otherwise override them.
-    match /{collection}/{document=**} {
-      allow read, write: if signedIn()
-        && !(collection in ['webTournaments', 'webSeries', 'webPlayers']);
     }
   }
 }
