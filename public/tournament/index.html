@@ -2632,6 +2632,7 @@ async function startBracket(){
   applyInitialSchedule(bracket.matches,localT.startTime||'09:00',localT.numCourts||1);
   await saveED({bracket,status:'active'});
   curTab='bracket';
+  renderTournament();
   toast('Draw generated');
 }
 
