@@ -21,6 +21,35 @@
     /* Tournament Manager: page-specific styles on top of /assets/ab.css */
     .main{min-height:calc(100vh - 57px)}
     .tight>*+*{margin-top:8px}
+    .pay-fields{display:flex;flex-direction:column;gap:8px}
+    .pay-row{display:grid;grid-template-columns:20px 80px 1fr;align-items:center;gap:8px;font-size:14px}
+    .pay-row input[type=radio]{accent-color:var(--navy);width:16px;height:16px;margin:0}
+    .pay-name{font-weight:600}
+    .pay-btns{display:flex;flex-direction:column;gap:8px;max-width:360px}
+    .pay-btns .btn{height:42px}
+    .pay-plain{display:flex;gap:8px;align-items:center;font-size:14px;padding:8px 0}
+    .tbl-plain td{padding:8px 0;border-bottom:1px solid var(--line-2)}
+    .tbl-plain tr.total td{font-weight:600;border-bottom:0;padding-top:12px}
+    .ent-tbl td{vertical-align:middle}
+    .ent-tbl input[type=checkbox]{accent-color:var(--navy);width:16px;height:16px}
+    .partner{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+    .partner .input{max-width:220px}
+    .input-sm{height:32px;font-size:14px;padding:0 10px}
+    select.input-sm{width:auto}
+    .check-sm{font-size:13px;color:var(--ink-2)}
+    .ent-total{font-weight:600}
+    .terms{margin-top:14px;border:1px solid var(--line);border-radius:var(--r)}
+    .terms-text{max-height:160px;overflow:auto;padding:12px 14px;font-size:13px;color:var(--ink-2);white-space:pre-wrap;border-bottom:1px solid var(--line-2);background:#fafbfc}
+    .terms .check{padding:10px 14px}
+    details.settings>summary{cursor:pointer;padding:12px 18px;font-size:14px;color:var(--navy);font-weight:600;list-style:none}
+    details.settings>summary::before{content:"+ "}
+    details.settings[open]>summary::before{content:"– "}
+    details.settings>summary::-webkit-details-marker{display:none}
+    textarea.input{height:auto;padding:8px 12px;line-height:1.5;resize:vertical}
+    .paytag{border:1px solid var(--line);background:#fff;border-radius:var(--r);padding:3px 8px;font-size:12px;font-weight:600;color:var(--ink-2);cursor:pointer;white-space:nowrap}
+    .paytag:hover{border-color:var(--navy)}
+    .paytag.paid{background:var(--green-50);border-color:#cfe4b0;color:var(--green-800)}
+    .paytag.said{background:#fdf6e7;border-color:#efd9a8;color:#7a4a00}
     .tbl td.r,.tbl th.r{white-space:nowrap}
     @media(max-width:640px){.t-head-actions .btn:not(.btn-icon){padding:0 9px}.t-head{gap:12px}.t-head .sport-badge{display:none}.band h1{font-size:21px}}
     .fg{margin-bottom:14px}
@@ -506,7 +535,9 @@ function overviewTab(t){
         ${t.sport?`<dt>Sport</dt><dd>${esc(t.sport)}</dd>`:''}
         <dt>Format</dt><dd>${FMT_NAMES[t.format]||esc(t.format||'')}</dd>
         ${t.maxPlayers?`<dt>Max entries</dt><dd>${t.maxPlayers} per event</dd>`:''}
-      </dl></div></div>
+        <dt>Entry fee</dt><dd>${feeLine(t)}</dd>
+        ${t.entry?.deadline?`<dt>Deadline</dt><dd>${fmtDate(t.entry.deadline,true)}</dd>`:''}
+      </dl>${entryState(t).open&&!canManage(t)?`<button class="btn btn-primary btn-block" style="margin-top:14px" onclick="switchTab('register')">Enter this tournament</button>`:''}</div></div>
       ${pr.first||pr.second||pr.third?`<div class="panel"><div class="panel-h"><h3>Prizes</h3></div><div class="panel-b"><dl class="kv kv-tight">
         ${pr.first?`<dt>Winner</dt><dd>${esc(pr.first)}</dd>`:''}${pr.second?`<dt>Runner-up</dt><dd>${esc(pr.second)}</dd>`:''}${pr.third?`<dt>Third</dt><dd>${esc(pr.third)}</dd>`:''}
       </dl></div></div>`:''}
@@ -520,6 +551,357 @@ function overviewTab(t){
 function toggleMenu(e){e.stopPropagation();document.getElementById('tMenu')?.classList.toggle('open');}
 function closeMenu(){document.getElementById('tMenu')?.classList.remove('open');}
 document.addEventListener('click',e=>{if(!e.target.closest('.menu-wrap'))closeMenu();});
+// ═══════════════════════════════════════════════════════════
+//  ENTRIES & PAYMENTS
+// ═══════════════════════════════════════════════════════════
+// Payment methods, keyed like the iOS app's `payments` map ("Venmo", "Paypal", "Cash App", "Zelle").
+const PAY_METHODS = [
+  { key:'venmo',   ios:'Venmo',    label:'Venmo',    ph:'@username' },
+  { key:'paypal',  ios:'Paypal',   label:'PayPal',   ph:'PayPal.Me name' },
+  { key:'cashapp', ios:'Cash App', label:'Cash App', ph:'$cashtag' },
+  { key:'zelle',   ios:'Zelle',    label:'Zelle',    ph:'Email or phone' },
+];
+const payLabel = k => (PAY_METHODS.find(m=>m.key===k)||{}).label || k;
+// Same normalization as PaymentLinks.swift: "@name", "name" or a pasted profile URL all become the handle.
+function normHandle(raw){
+  let s=String(raw||'').trim();
+  const cut=s.search(/[?#]/); if(cut>=0)s=s.slice(0,cut);
+  s=s.replace(/^https?:\/\//i,'').replace(/^(www\.|account\.)/i,'');
+  const pre=['venmo.com/u/','venmo.com/','paypal.me/','paypal.com/paypalme/','cash.app/'].find(p=>s.toLowerCase().startsWith(p));
+  if(pre)s=s.slice(pre.length);
+  s=s.replace(/\/+$/,'');
+  return s||null;
+}
+const isUsername = s => /^[A-Za-z0-9._-]+$/.test(s||'');
+// The link a payer taps, with the amount and note filled in where the service allows it.
+function payLink(method, raw, amount, note){
+  const h=normHandle(raw); if(!h)return null;
+  const amt=amount>0?amount.toFixed(2):'';
+  if(method==='venmo'){
+    const n=h.replace(/^@/,''); if(!isUsername(n))return null;
+    return amt?`https://venmo.com/${n}?txn=pay&amount=${amt}&note=${encodeURIComponent(note||'')}`:`https://venmo.com/u/${n}`;
+  }
+  if(method==='paypal'){ if(!isUsername(h))return null; return `https://paypal.me/${h}${amt?'/'+amt+'USD':''}`; }
+  if(method==='cashapp'){ const tag=h.replace(/^\$/,''); if(!isUsername(tag))return null; return `https://cash.app/$${tag}${amt?'/'+amt:''}`; }
+  return null; // Zelle has no payment link
+}
+const money = n => '$'+(Number(n)||0).toFixed(2).replace(/\.00$/,'');
+
+// The organizer's saved methods live in userSettings/{uid} (private to them). The first time, they are
+// filled in from the payment handles saved in the AthletesBridge app, if any.
+let myPayments=null;
+async function loadMyPayments(){
+  if(!currentUser)return null;
+  if(myPayments&&myPayments.uid===currentUser.uid)return myPayments;
+  let p={};
+  try{ p=(await db.collection('userSettings').doc(currentUser.uid).get()).data()?.tournamentPayments||{}; }catch(e){ console.warn('payments',e); }
+  if(!PAY_METHODS.some(m=>p[m.key])){
+    for(const c of ['coaches','clients']){
+      try{
+        const app=(await db.collection(c).doc(currentUser.uid).get()).data()?.payments||{};
+        PAY_METHODS.forEach(m=>{ if(app[m.ios]&&!p[m.key])p[m.key]=app[m.ios]; });
+        if(Object.keys(app).length){ p.fromApp=true; break; }
+      }catch(e){}
+    }
+  }
+  if(!p.preferred)p.preferred=(PAY_METHODS.find(m=>p[m.key])||{}).key||null;
+  myPayments={uid:currentUser.uid,...p};
+  return myPayments;
+}
+function cleanPayments(src){
+  const out={};
+  PAY_METHODS.forEach(m=>{ const v=String(src[m.key]||'').trim().slice(0,100); if(v)out[m.key]=v; });
+  out.preferred = out[src.preferred] ? src.preferred : (PAY_METHODS.find(m=>out[m.key])||{}).key || null;
+  return out;
+}
+function paymentFields(p, prefix){
+  return `<div class="pay-fields">${PAY_METHODS.map(m=>`
+    <label class="pay-row">
+      <input type="radio" name="${prefix}Pref" value="${m.key}" ${p.preferred===m.key?'checked':''} title="Preferred"/>
+      <span class="pay-name">${m.label}</span>
+      <input class="input" id="${prefix}_${m.key}" value="${esc(p[m.key]||'')}" placeholder="${m.ph}" maxlength="100"/>
+    </label>`).join('')}
+    <div class="hint">Select the circle next to the method you prefer. It is shown first, with the amount filled in.</div></div>`;
+}
+function readPaymentFields(prefix){
+  const src={preferred:document.querySelector(`input[name="${prefix}Pref"]:checked`)?.value};
+  PAY_METHODS.forEach(m=>{ src[m.key]=document.getElementById(`${prefix}_${m.key}`)?.value||''; });
+  return cleanPayments(src);
+}
+function paymentMethodsPanel(){
+  const p=myPayments||{};
+  return `<div class="panel"><div class="panel-h"><h3>Payment methods</h3></div><div class="panel-b">
+    <p class="muted" style="font-size:13px;margin-bottom:12px">Where players pay your entry fees. Your tournaments show these with the amount filled in.${p.fromApp?' Filled in from your AthletesBridge app account; save to use them here.':''}</p>
+    ${paymentFields(p,'myPay')}
+    <button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="saveMyPayments()">Save payment methods</button>
+  </div></div>`;
+}
+async function saveMyPayments(){
+  const p=readPaymentFields('myPay');
+  if(p.venmo&&!payLink('venmo',p.venmo,1)){toast('That Venmo username doesn\'t look right');return;}
+  if(p.paypal&&!payLink('paypal',p.paypal,1)){toast('Use your PayPal.Me name, not an email address');return;}
+  if(p.cashapp&&!payLink('cashapp',p.cashapp,1)){toast('That $cashtag doesn\'t look right');return;}
+  try{
+    await db.collection('userSettings').doc(currentUser.uid).set({tournamentPayments:p},{merge:true});
+    myPayments={uid:currentUser.uid,...p};
+    toast('Payment methods saved');
+  }catch(e){saveErr(e);}
+}
+
+// ── Entry settings on the tournament: t.entry and t.payment (a public copy of the organizer's methods)
+function entryCfg(t){ return t.entry||{}; }
+function feeFor(t,n){
+  const e=entryCfg(t), first=Number(e.feeFirst)||0, more=e.feeMore!=null&&e.feeMore!==''?Number(e.feeMore)||0:first;
+  return n>0?first+(n-1)*more:0;
+}
+function feeLine(t){
+  const e=entryCfg(t), first=Number(e.feeFirst)||0;
+  if(!first)return 'Free';
+  const more=e.feeMore!=null&&e.feeMore!==''?Number(e.feeMore)||0:first;
+  return more===first?`${money(first)} per event`:`${money(first)} first event, ${money(more)} each additional`;
+}
+function endOfDay(d){ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(d||''); return m?new Date(+m[1],+m[2]-1,+m[3],23,59,59).getTime():null; }
+function startOfDay(d){ const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(d||''); return m?new Date(+m[1],+m[2]-1,+m[3]).getTime():null; }
+function openEvents(t){
+  const evs=(t.events&&t.events.length)?t.events:[null];
+  return evs.filter(ev=>{ const ed=ev?(t.eventData?.[ev]||{}):t; return (ed.status||'setup')==='setup'&&!ed.bracket; });
+}
+function entryState(t){
+  const e=entryCfg(t), now=Date.now();
+  if(isLocked(t))return{open:false,msg:'Entries are closed: results are locked.'};
+  const o=startOfDay(e.opens); if(o&&now<o)return{open:false,msg:`Entries open on ${fmtDate(e.opens,true)}.`};
+  const c=endOfDay(e.deadline); if(c&&now>c)return{open:false,msg:`Entries closed on ${fmtDate(e.deadline,true)}.`};
+  if(!openEvents(t).length)return{open:false,msg:'Entries are closed: the draws have been made.'};
+  return{open:true,msg:e.deadline?`Entries close on ${fmtDate(e.deadline,true)}.`:''};
+}
+function payButtons(t, amount, note){
+  const p=t.payment||{};
+  const keys=PAY_METHODS.map(m=>m.key).filter(k=>p[k]);
+  if(!keys.length)return '';
+  keys.sort((a,b)=>(b===p.preferred)-(a===p.preferred));
+  return `<div class="pay-btns">${keys.map((k,i)=>{
+    const url=payLink(k,p[k],amount,note);
+    if(!url)return `<div class="pay-plain"><b>${payLabel(k)}</b> ${esc(p[k])}<button class="link-btn" onclick="navigator.clipboard?.writeText('${esc(p[k]).replace(/'/g,'&#39;')}').then(()=>toast('Copied'))">Copy</button></div>`;
+    return `<a class="btn ${i===0?'btn-primary':'btn-secondary'}" href="${esc(url)}" target="_blank" rel="noopener">Pay ${money(amount)} with ${payLabel(k)}</a>`;
+  }).join('')}</div>`;
+}
+
+// ── Player side: the entry form (Enter tab)
+const entryKey = id => 'ab_entry_'+id;
+function myEntry(t){ try{ return JSON.parse(localStorage.getItem(entryKey(t.id))||'null'); }catch(e){ return null; } }
+function entryConfirmation(t,me){
+  const note=`${t.name}: ${me.name} (${me.events.map(e=>EVENTS[e]||e||'Entry').join(', ')})`.slice(0,280);
+  return `<div class="panel"><div class="panel-h"><h3>Your entry</h3><span class="tag tag-setup">Waiting for the organizer</span></div><div class="panel-b">
+    <table class="tbl tbl-plain"><tbody>${me.events.map((ev,i)=>`<tr><td>${esc(EVENTS[ev]||ev||'Entry')}</td><td class="muted">${me.partners?.[i]?'with '+esc(me.partners[i]):''}</td><td class="r">${money(me.fees?.[i]||0)}</td></tr>`).join('')}
+      <tr class="total"><td>Total</td><td></td><td class="r">${money(me.total)}</td></tr></tbody></table>
+    ${me.total>0?(t.payment&&PAY_METHODS.some(m=>t.payment[m.key])?`
+      <div class="form-section">Pay the entry fee</div>
+      ${payButtons(t,me.total,note)}
+      <p class="hint" style="margin-top:10px">Payment note: ${esc(note)}</p>
+      ${me.paidReported?`<div class="notice notice-ok" style="margin-top:12px">${ic('check')}<span>You told the organizer you've paid. They'll confirm it.</span></div>`
+        :`<button class="btn btn-secondary btn-sm" style="margin-top:12px" onclick="reportEntryPaid()">I've paid</button>`}`
+      :`<p class="muted" style="margin-top:12px">The organizer will tell you how to pay.</p>`):''}
+    <p class="muted" style="margin-top:16px;font-size:13px">The organizer reviews each entry and adds you to the draw. <button class="link-btn" onclick="localStorage.removeItem(entryKey(localT.id));renderTournament()">Enter more events</button></p>
+  </div></div>`;
+}
+function enterTab(t){
+  const st=entryState(t), e=entryCfg(t), me=myEntry(t);
+  if(me)return entryConfirmation(t,me);
+  const info=`<div class="panel"><div class="panel-h"><h3>Entry information</h3></div><div class="panel-b"><dl class="kv kv-tight">
+      <dt>Fee</dt><dd>${feeLine(t)}</dd>
+      ${e.opens?`<dt>Opens</dt><dd>${fmtDate(e.opens,true)}</dd>`:''}
+      ${e.deadline?`<dt>Closes</dt><dd>${fmtDate(e.deadline,true)}</dd>`:''}
+      ${e.maxEvents?`<dt>Limit</dt><dd>${e.maxEvents} event${e.maxEvents>1?'s':''} per player</dd>`:''}
+      ${t.payment&&PAY_METHODS.some(m=>t.payment[m.key])?`<dt>Payment</dt><dd>${PAY_METHODS.filter(m=>t.payment[m.key]).map(m=>m.label).join(', ')}</dd>`:''}
+    </dl>${e.info?`<p style="margin-top:12px;white-space:pre-wrap">${esc(e.info)}</p>`:''}</div></div>`;
+  if(!st.open)return `<div class="cols"><div class="panel"><div class="panel-b">${emptyState('lock','Entries are closed',st.msg)}</div></div><aside>${info}</aside></div>`;
+  const evs=openEvents(t);
+  const rows=evs.map(ev=>`<tr class="ent-ev" data-ev="${esc(ev||'')}">
+      <td style="width:28px"><input type="checkbox" class="ent-cb" onchange="entryRecalc()" aria-label="${esc(EVENTS[ev]||'Enter')}"/></td>
+      <td class="w">${esc(ev?(EVENTS[ev]||ev):t.name)}</td>
+      <td>${isDoublesEvent(ev)?`<div class="partner"><input class="input input-sm ent-partner" maxlength="60" placeholder="Partner's name" disabled/>
+        <label class="check check-sm"><input type="checkbox" class="ent-need" disabled onchange="this.closest('.partner').querySelector('.ent-partner').disabled=this.checked||!this.closest('tr').querySelector('.ent-cb').checked"/><span>I need a partner</span></label></div>`:''}</td>
+    </tr>`).join('');
+  return `<div class="cols">
+    <div class="panel"><div class="panel-h"><h3>Enter ${esc(t.name)}</h3>${st.msg?`<span class="muted" style="font-size:13px">${esc(st.msg)}</span>`:''}</div>
+      <div class="panel-b">
+        <div id="entErr" class="error-msg" style="display:none;margin-bottom:12px"></div>
+        <div class="form-section" style="margin-top:0">Your details</div>
+        <div class="grid2">
+          <div class="field"><label for="entName">Full name</label><input class="input" id="entName" maxlength="60" autocomplete="name" value="${esc(currentUser?.displayName||'')}"/></div>
+          <div class="field"><label for="entEmail">Email</label><input class="input" id="entEmail" type="email" maxlength="200" autocomplete="email" value="${esc(currentUser?.email||'')}"/></div>
+        </div>
+        <div class="grid3">
+          <div class="field"><label for="entPhone">Phone <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" id="entPhone" type="tel" maxlength="30" autocomplete="tel"/></div>
+          <div class="field"><label for="entClub">Club <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" id="entClub" maxlength="80"/></div>
+          <div class="field"><label for="entLevel">Level or rating <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" id="entLevel" maxlength="40" placeholder="e.g. A, B, 4.0"/></div>
+        </div>
+        <p class="hint" style="margin-top:-4px">Only the organizers see your email and phone.</p>
+        <div class="form-section">Events${e.maxEvents?` <span class="muted" style="font-weight:400;font-size:13px">(up to ${e.maxEvents})</span>`:''}</div>
+        <div class="tbl-wrap"><table class="tbl ent-tbl"><tbody>${rows}</tbody></table></div>
+        <div class="field" style="margin-top:14px"><label for="entNote">Note for the organizer <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" id="entNote" maxlength="300" placeholder="Availability, requests…"/></div>
+        ${e.terms?`<div class="terms"><div class="terms-text">${esc(e.terms)}</div><label class="check"><input type="checkbox" id="entTerms"/><span>I accept these terms</span></label></div>`:''}
+      </div>
+      <div class="panel-f spread"><span id="entTotal" class="ent-total">Select at least one event</span><button class="btn btn-primary" onclick="submitEntry()">Send entry</button></div>
+    </div>
+    <aside class="stack">${info}</aside>
+  </div>`;
+}
+function entryRecalc(){
+  const t=localT; if(!t)return;
+  document.querySelectorAll('.ent-ev').forEach(tr=>{
+    const on=tr.querySelector('.ent-cb').checked, need=tr.querySelector('.ent-need'), partner=tr.querySelector('.ent-partner');
+    if(need){ need.disabled=!on; partner.disabled=!on||need.checked; }
+  });
+  const n=document.querySelectorAll('.ent-cb:checked').length;
+  const el=document.getElementById('entTotal'); if(!el)return;
+  el.textContent=n?`${n} event${n>1?'s':''} · Total ${money(feeFor(t,n))}`:'Select at least one event';
+}
+function showPublicRegForm(){ if(!localT)return; curTab='register'; renderTournament(); document.getElementById('entName')?.focus(); }
+async function submitEntry(){
+  const t=localT; if(!t)return;
+  const err=m=>{const e=document.getElementById('entErr'); if(e){e.textContent=m;e.style.display='block';e.scrollIntoView({block:'center'});}};
+  const st=entryState(t); if(!st.open){err(st.msg);return;}
+  const v=id=>(document.getElementById(id)?.value||'').trim();
+  const name=v('entName'), email=v('entEmail');
+  if(!name){err('Enter your full name.');return;}
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){err('Enter a valid email so the organizer can reach you.');return;}
+  const picks=[...document.querySelectorAll('.ent-ev')].filter(tr=>tr.querySelector('.ent-cb').checked).map(tr=>({
+    ev:tr.dataset.ev||null, partner:(tr.querySelector('.ent-partner')?.value||'').trim(), need:!!tr.querySelector('.ent-need')?.checked, doubles:!!tr.querySelector('.ent-need')}));
+  if(!picks.length){err('Select at least one event.');return;}
+  const max=Number(entryCfg(t).maxEvents)||0;
+  if(max&&picks.length>max){err(`You can enter up to ${max} event${max>1?'s':''}.`);return;}
+  const noPartner=picks.find(p=>p.doubles&&!p.partner&&!p.need);
+  if(noPartner){err(`Add your partner for ${EVENTS[noPartner.ev]||'the doubles event'}, or tick "I need a partner".`);return;}
+  if(document.getElementById('entTerms')&&!document.getElementById('entTerms').checked){err('Accept the terms to enter.');return;}
+  if(currentUser){
+    try{
+      const mine=(await regCol(t.id).where('playerUID','==',currentUser.uid).get()).docs.map(d=>d.data());
+      const dup=picks.find(p=>mine.some(r=>r.type==='register'&&(r.event||null)===p.ev&&r.status!=='rejected'));
+      if(dup){err(`You've already entered ${EVENTS[dup.ev]||'this event'}.`);return;}
+    }catch(e){}
+  }
+  const groupId='G'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+  const fees=picks.map((_,i)=>feeFor(t,i+1)-feeFor(t,i));
+  const batch=db.batch(), ids=[];
+  picks.forEach((p,i)=>{
+    const ref=regCol(t.id).doc(); ids.push(ref.id);
+    batch.set(ref,{type:'register',event:p.ev,name:name.slice(0,60),email:email.slice(0,200),note:v('entNote').slice(0,300),
+      partner:p.need?null:(p.partner||null),needPartner:p.need,phone:v('entPhone').slice(0,30)||null,club:v('entClub').slice(0,80)||null,
+      level:v('entLevel').slice(0,40)||null,fee:fees[i],groupId,status:'pending',playerUID:currentUser?.uid||null,submittedAt:Date.now()});
+  });
+  try{ await batch.commit(); }catch(e){ err("Couldn't send your entry: "+e.message); return; }
+  const me={groupId,ids,name,events:picks.map(p=>p.ev),partners:picks.map(p=>p.need?'partner needed':p.partner),fees,total:fees.reduce((a,b)=>a+b,0),paidReported:false};
+  try{ localStorage.setItem(entryKey(t.id),JSON.stringify(me)); }catch(e){}
+  renderTournament(); window.scrollTo({top:0});
+  toast('Entry sent');
+}
+async function reportEntryPaid(){
+  const t=localT, me=myEntry(t); if(!me)return;
+  try{
+    const batch=db.batch(); const at=Date.now();
+    me.ids.forEach(id=>batch.update(regCol(t.id).doc(id),{paidReported:true,paidReportedAt:at}));
+    await batch.commit();
+  }catch(e){ toast("Couldn't update: "+e.message); return; }
+  me.paidReported=true; localStorage.setItem(entryKey(t.id),JSON.stringify(me));
+  renderTournament(); toast('Thanks, the organizer has been told');
+}
+
+// ── Organizer side: entry settings and the entry list (Entries tab)
+let entryFilter='';
+function entrySettingsPanel(t){
+  const e=entryCfg(t), p=t.payment||{};
+  return `<div class="panel"><div class="panel-h"><h3>Entry settings</h3><span class="muted" style="font-size:13px">${feeLine(t)}${e.deadline?' · closes '+fmtDate(e.deadline):''}</span></div>
+    <details class="settings"${(t.entry?'':' open')}><summary>Edit fees, dates, terms and payment</summary><div class="panel-b">
+      <div class="grid3">
+        <div class="field"><label for="esOpens">Entries open</label><input class="input" id="esOpens" type="date" value="${esc(e.opens||'')}"/></div>
+        <div class="field"><label for="esDeadline">Entry deadline</label><input class="input" id="esDeadline" type="date" value="${esc(e.deadline||'')}"/></div>
+        <div class="field"><label for="esMax">Events per player</label><input class="input" id="esMax" type="number" min="0" max="10" value="${e.maxEvents||''}" placeholder="No limit"/></div>
+      </div>
+      <div class="grid3">
+        <div class="field"><label for="esFee1">Fee, first event ($)</label><input class="input" id="esFee1" type="number" min="0" step="0.01" value="${e.feeFirst??''}" placeholder="0 = free"/></div>
+        <div class="field"><label for="esFee2">Fee, each additional ($)</label><input class="input" id="esFee2" type="number" min="0" step="0.01" value="${e.feeMore??''}" placeholder="Same as first"/></div>
+      </div>
+      <div class="field"><label for="esInfo">Information for players <span class="muted" style="font-weight:400">(optional)</span></label><textarea class="input" id="esInfo" rows="3" maxlength="2000" placeholder="Check-in time, shuttles, format, refunds…">${esc(e.info||'')}</textarea></div>
+      <div class="field"><label for="esTerms">Terms players must accept <span class="muted" style="font-weight:400">(optional)</span></label><textarea class="input" id="esTerms" rows="3" maxlength="4000" placeholder="Waiver, code of conduct…">${esc(e.terms||'')}</textarea></div>
+      <div class="form-section">Payment methods shown to players</div>
+      ${paymentFields(p,'tPay')}
+      <div class="row" style="margin-top:10px;gap:8px"><button class="btn btn-secondary btn-sm" onclick="fillTournamentPayments()">Use my saved payment methods</button></div>
+    </div><div class="panel-f spread"><span class="muted" style="font-size:13px">Players see these on the Enter tab.</span><button class="btn btn-primary btn-sm" onclick="saveEntrySettings()">Save entry settings</button></div></details>
+  </div>`;
+}
+async function fillTournamentPayments(){
+  const p=await loadMyPayments();
+  if(!p||!PAY_METHODS.some(m=>p[m.key])){toast('No saved payment methods. Add them on your profile.');return;}
+  PAY_METHODS.forEach(m=>{ const el=document.getElementById('tPay_'+m.key); if(el)el.value=p[m.key]||''; });
+  const r=document.querySelector(`input[name="tPayPref"][value="${p.preferred}"]`); if(r)r.checked=true;
+}
+async function saveEntrySettings(){
+  const v=id=>(document.getElementById(id)?.value||'').trim();
+  const num=id=>{const x=v(id);return x===''?null:Math.max(0,Math.min(10000,Number(x)||0));};
+  const entry={opens:v('esOpens')||null,deadline:v('esDeadline')||null,maxEvents:num('esMax')?Math.round(num('esMax')):null,
+    feeFirst:num('esFee1'),feeMore:num('esFee2'),info:v('esInfo').slice(0,2000),terms:v('esTerms').slice(0,4000)};
+  if(entry.opens&&entry.deadline&&entry.opens>entry.deadline){toast('The deadline is before entries open');return;}
+  const payment=readPaymentFields('tPay');
+  try{ await docRef(localT.id).update({entry,payment}); toast('Entry settings saved'); }catch(e){ saveErr(e); }
+}
+async function setRegPaid(rid,paid){
+  try{ await regCol(localT.id).doc(rid).update({paid,paidAt:paid?Date.now():null}); }catch(e){ saveErr(e); }
+}
+function regEntryName(r){ return r.partner?`${r.name} / ${r.partner}`:r.needPartner?`${r.name} / (partner needed)`:r.name; }
+function exportEntriesCsv(){
+  const cols=['Submitted','Event','Player','Partner','Email','Phone','Club','Level','Fee','Payment','Status','Note'];
+  const q=s=>`"${String(s??'').replace(/"/g,'""')}"`;
+  const rows=tRegs.filter(r=>r.type!=='link').map(r=>[new Date(r.submittedAt||0).toISOString().slice(0,16).replace('T',' '),EVENTS[r.event]||r.event||'',r.name,r.partner||(r.needPartner?'Needs partner':''),
+    r.email,r.phone,r.club,r.level,r.fee??'',r.paid?'Paid':r.paidReported?'Says paid':'Unpaid',r.status,r.note].map(q).join(','));
+  const blob=new Blob([[cols.join(','),...rows].join('\n')],{type:'text/csv'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=(localT.name||'entries').replace(/[^\w-]+/g,'_')+'_entries.csv'; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function registerTab(t){
+  if(!canManage(t))return enterTab(t);
+  const regs=tRegs.filter(r=>!entryFilter||r.event===entryFilter);
+  const entries=tRegs.filter(r=>r.type!=='link'&&r.status!=='rejected');
+  const paidSum=entries.filter(r=>r.paid).reduce((a,r)=>a+(Number(r.fee)||0),0);
+  const owed=entries.reduce((a,r)=>a+(Number(r.fee)||0),0)-paidSum;
+  const pending=regs.filter(r=>r.status==='pending'), others=regs.filter(r=>r.status!=='pending');
+  const st=entryState(t);
+  const regUrl=`${location.origin}/?id=${t.id}&register=1`;
+  const stTag=s=>s==='pending'?'<span class="tag tag-setup">Pending</span>':s==='approved'?'<span class="tag tag-live">Accepted</span>':s==='approved_waitlist'?'<span class="tag tag-done">Waitlist</span>':'<span class="tag tag-danger">Declined</span>';
+  const payCell=r=>r.type==='link'?'':!(Number(r.fee)>0)?'<span class="muted">–</span>'
+    :`<button class="paytag ${r.paid?'paid':r.paidReported?'said':''}" title="${r.paid?'Mark unpaid':'Mark paid'}" onclick="setRegPaid('${r.id}',${!r.paid})">${r.paid?'Paid':r.paidReported?'Says paid':'Unpaid'}</button>`;
+  const table=(arr,actions)=>`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Entry</th><th>Event</th><th>Contact</th><th class="r">Fee</th><th>Payment</th><th>Status</th>${actions?'<th></th>':''}</tr></thead><tbody>${arr.map(r=>`<tr>
+      <td><b>${esc(regEntryName(r))}</b>${r.type==='link'?'<div class="muted" style="font-size:12px">Wants to link their account to this entry</div>':''}${[r.club,r.level].filter(Boolean).length?`<div class="muted" style="font-size:12px">${esc([r.club,r.level].filter(Boolean).join(' · '))}</div>`:''}${r.note?`<div class="muted" style="font-size:12px">"${esc(r.note)}"</div>`:''}</td>
+      <td>${esc(EVENTS[r.event]||r.event||'')}</td>
+      <td class="muted" style="font-size:13px">${esc(r.email||'')}${r.phone?'<br>'+esc(r.phone):''}</td>
+      <td class="r">${Number(r.fee)>0?money(r.fee):''}</td><td>${payCell(r)}</td><td>${stTag(r.status)}</td>
+      ${actions?`<td class="r" style="white-space:nowrap"><button class="btn btn-xs btn-primary" onclick="approveReg('${r.id}')">Accept</button> <button class="btn btn-xs btn-secondary" onclick="rejectReg('${r.id}')">Decline</button></td>`:''}
+    </tr>`).join('')}</tbody></table></div>`;
+  const evOpts=(t.events||[]).map(ev=>`<option value="${ev}" ${entryFilter===ev?'selected':''}>${esc(EVENTS[ev]||ev)}</option>`).join('');
+  return `
+    <div class="figures" style="margin-bottom:16px">
+      <div class="figure"><b>${entries.length}</b><span>Entries</span></div>
+      <div class="figure"><b>${tRegs.filter(r=>r.status==='pending').length}</b><span>To review</span></div>
+      <div class="figure"><b>${money(paidSum)}</b><span>Fees paid</span></div>
+      <div class="figure"><b>${money(Math.max(0,owed))}</b><span>Still owed</span></div>
+    </div>
+    ${entrySettingsPanel(t)}
+    <div class="panel"><div class="panel-h"><h3>Entry link</h3><span class="tag ${st.open?'tag-live':'tag-outline'}">${st.open?'Open':'Closed'}</span></div><div class="panel-b">
+      <p class="muted" style="margin-bottom:10px">${st.open?'Share this link. Players choose their events, add partners and pay.':esc(st.msg)}</p>
+      <div class="copy-field"><input class="input" readonly value="${esc(regUrl)}" onclick="this.select()"/>
+        <button class="btn btn-secondary" onclick="navigator.clipboard?.writeText('${regUrl}').then(()=>toast('Entry link copied'))">${ic('copy')}Copy</button>
+        <button class="btn btn-secondary" onclick="showQR('${regUrl}')">${ic('qr')}QR</button></div>
+    </div></div>
+    <div class="panel"><div class="panel-h"><h3>Entries</h3><div class="row" style="gap:8px">
+        ${evOpts?`<select class="input input-sm" onchange="entryFilter=this.value;renderTournament()"><option value="">All events</option>${evOpts}</select>`:''}
+        ${tRegs.length?`<button class="btn btn-sm btn-secondary" onclick="exportEntriesCsv()">${ic('copy')}Export CSV</button>`:''}
+        ${pending.length>1?`<button class="btn btn-sm btn-primary" onclick="approveAllRegs()">Accept all</button>`:''}</div></div>
+      ${pending.length?`<div class="ml-h">Waiting for review (${pending.length})</div>${table(pending,true)}`:''}
+      ${others.length?`<div class="ml-h">Reviewed (${others.length})</div>${table(others,false)}`:''}
+      ${!regs.length?emptyState('inbox','No entries yet','Entries show up here as soon as players send them.'):''}
+    </div>`;
+}
+
 let listQuery='';
 function renderListKeepFocus(){
   const el=document.getElementById('tSearch');const pos=el?el.selectionStart:null;
@@ -1138,6 +1520,8 @@ let profileViewEvent = 'all';
 function setProfileViewEvent(ev, uid) { profileViewEvent=ev; const p=profileCache[uid]; if(p) renderPlayerProfilePage(p); }
 
 function renderPlayerProfilePage(p) {
+  if (currentUser && currentUser.uid === p.uid && (p.roles||[]).includes(ORGANIZER_ROLE) && !(myPayments&&myPayments.uid===currentUser.uid))
+    loadMyPayments().then(()=>{ if (location.search.includes(p.uid)) renderPlayerProfilePage(p); });
   const isMe = currentUser && currentUser.uid === p.uid;
   const playerEvents = ['all', ...Object.keys(p.statsByEvent||{})];
   if (!playerEvents.includes(profileViewEvent)) profileViewEvent = 'all';
@@ -1171,6 +1555,7 @@ function renderPlayerProfilePage(p) {
           <span>Overall rating</span>
           <b class="num">${ov.toFixed(1)}</b><small>out of 10</small>
         </div></div>
+        ${isMe&&isOrg&&myPayments&&myPayments.uid===currentUser.uid?paymentMethodsPanel():''}
         ${isMe?`<div class="panel"><div class="panel-h"><h3>Tournament organizer</h3></div><div class="panel-b">
           <p class="muted" style="margin-bottom:12px">${isOrg?'On. You can create and run tournaments and series.':'Off. Turn it on to create and run tournaments and series.'}</p>
           <button class="btn btn-sm ${isOrg?'btn-secondary':'btn-primary'}" onclick="toggleOrganizer(${!isOrg})">${isOrg?'Turn off':'Turn on'}</button>
@@ -1463,6 +1848,14 @@ function renderCreate() {
         <p class="hint" style="margin:-6px 0 12px">Each event gets its own entry list and draw.</p>
         ${evGroupsHtml}
 
+        <div class="form-section">Entries</div>
+        <div class="grid3">
+          <div class="field"><label for="tDl">Entry deadline</label><input class="input" id="tDl" type="date"/></div>
+          <div class="field"><label for="tFee1">Fee, first event ($)</label><input class="input" id="tFee1" type="number" min="0" step="0.01" placeholder="0 = free"/></div>
+          <div class="field"><label for="tFee2">Fee, each additional ($)</label><input class="input" id="tFee2" type="number" min="0" step="0.01" placeholder="Same as first"/></div>
+        </div>
+        <p class="hint" style="margin-top:-6px">Players pay with the payment methods saved on your profile. You can change fees, dates, terms and payment later on the Entries tab.</p>
+
         <div class="form-section">Organizer password</div>
         <div class="grid2">
           <div class="field"><label for="tPw">Password</label><input class="input" id="tPw" type="password" minlength="6" maxlength="64" autocomplete="new-password"/></div>
@@ -1514,6 +1907,12 @@ async function createT() {
     },
     events: checked,
     eventData,
+    entry: {
+      deadline: document.getElementById('tDl').value || null,
+      feeFirst: document.getElementById('tFee1').value === '' ? null : Math.max(0, Number(document.getElementById('tFee1').value) || 0),
+      feeMore: document.getElementById('tFee2').value === '' ? null : Math.max(0, Number(document.getElementById('tFee2').value) || 0),
+    },
+    payment: cleanPayments((await loadMyPayments()) || {}),
     createdBy: currentUser.uid,
     organizerUIDs: [currentUser.uid],
     status: 'setup',
@@ -1537,7 +1936,7 @@ function renderTournament() {
   const tv = getTView();
   const ed = getED(t);
   const manage = canManage(t);
-  const pendingRegs = manage ? regsForEvent().filter(r=>r.status==='pending').length : 0;
+  const pendingRegs = manage ? tRegs.filter(r=>r.status==='pending').length : 0;
   const wlCount = (ed.waitlist||[]).length;
   const totalEntries=(t.events||[]).length?(t.events||[]).reduce((n,ev)=>n+((t.eventData?.[ev]?.players)||[]).length,0):(t.players||[]).length;
   const tabs = [
@@ -1548,7 +1947,7 @@ function renderTournament() {
     {id:'courts',   label:'Courts'},
     {id:'register', label: manage?'Entries':'Enter', alert: pendingRegs}
   ];
-  const evBar = (t.events && t.events.length > 1 && curTab!=='overview' && curTab!=='courts') ? `
+  const evBar = (t.events && t.events.length > 1 && curTab!=='overview' && curTab!=='courts' && curTab!=='register') ? `
     <div class="ev-bar"><span class="ev-bar-lbl">Event</span><div class="seg">${t.events.map(ev=>{
       const st=t.eventData?.[ev]?.status;
       return `<button class="${curEvent===ev?'on':''}" onclick="setEvent('${ev}')">${esc(EVENTS[ev]||ev)}${st==='complete'?' '+ic('check','i-sm'):''}</button>`;}).join('')}</div></div>` : '';
@@ -2168,58 +2567,34 @@ function resultsTab(t){
 }
 
 // ── Registration Tab ───────────────────────────────────────
-function registerTab(t) {
-  const evLabel=curEvent?(EVENTS[curEvent]||curEvent):'';
-  if (!canManage(t)) {
-    const open=!isLocked(t)&&(t.status==='setup'||!getED(t).bracket);
-    return `<div class="panel" style="max-width:640px"><div class="panel-h"><h3>Enter${evLabel?' '+esc(evLabel):''}</h3></div><div class="panel-b">
-      ${isLocked(t)?'<p>Entries are closed: results are locked.</p>':open?`<p style="margin-bottom:14px">Send a request to play in this event. The organizer reviews each request and adds you to the draw.</p><button class="btn btn-primary" onclick="showPublicRegForm()">Request to enter</button>`:'<p>Entries are closed: the draw has been made.</p>'}
-    </div></div>`;
-  }
-  const regs = regsForEvent();
-  const pending = regs.filter(r=>r.status==='pending');
-  const others = regs.filter(r=>r.status!=='pending');
-  const regUrl = `${location.origin}${location.pathname}?id=${t.id}&register=1${curEvent?'&event='+curEvent:''}`;
-  const stTag=s=>s==='pending'?'<span class="tag tag-setup">Pending</span>':s==='approved'?'<span class="tag tag-live">Accepted</span>':s==='approved_waitlist'?'<span class="tag tag-done">Waitlist</span>':'<span class="tag tag-danger">Declined</span>';
-  const table=(arr,actions)=>`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Contact</th><th>Note</th><th>Status</th>${actions?'<th></th>':''}</tr></thead><tbody>${arr.map(r=>`<tr>
-      <td class="w">${esc(r.name)}${r.type==='link'?'<div class="muted" style="font-size:12px;font-weight:400">Wants to link their account to this entry</div>':''}</td>
-      <td class="muted">${esc(r.email||'')}</td><td class="muted">${esc(r.note||'')}</td><td>${stTag(r.status)}</td>
-      ${actions?`<td class="r" style="white-space:nowrap"><button class="btn btn-xs btn-primary" onclick="approveReg('${r.id}')">Accept</button> <button class="btn btn-xs btn-secondary" onclick="rejectReg('${r.id}')">Decline</button></td>`:''}
-    </tr>`).join('')}</tbody></table></div>`;
-  return `
-    <div class="panel"><div class="panel-h"><h3>Entry link${evLabel?`<span class="meta">${esc(evLabel)}</span>`:''}</h3></div><div class="panel-b">
-      <p class="muted" style="margin-bottom:10px">Share this link so players can request to enter. You accept or decline each request below.</p>
-      <div class="copy-field"><input class="input" readonly value="${esc(regUrl)}" onclick="this.select()"/>
-        <button class="btn btn-secondary" onclick="navigator.clipboard?.writeText('${regUrl}').then(()=>toast('Entry link copied'))">${ic('copy')}Copy</button>
-        <button class="btn btn-secondary" onclick="showQR('${regUrl}')">${ic('qr')}QR</button></div>
-    </div></div>
-    <div class="panel"><div class="panel-h"><h3>Waiting for review<span class="meta">${pending.length}</span></h3>${pending.length>1?`<button class="btn btn-sm btn-primary" onclick="approveAllRegs()">Accept all</button>`:''}</div>
-      ${pending.length?table(pending,true):emptyState('inbox','Nothing to review','New requests show up here as soon as they are sent.')}</div>
-    ${others.length?`<div class="panel"><div class="panel-h"><h3>Reviewed<span class="meta">${others.length}</span></h3></div>${table(others,false)}</div>`:''}`;
-}
 
 async function approveReg(rid) {
   if (lockedGuard()) return;
-  const ed=getED(localT);
   const r=tRegs.find(x=>x.id===rid);if(!r)return;
-  const ref=regCol(localT.id).doc(rid);
-  if(r.type==='link'){
-    if(!ed.players.some(p=>p.id===r.playerId)){toast('That entry is no longer in this event');await ref.update({status:'rejected'});return;}
-    if(r.playerUID&&ed.players.some(p=>p.playerUID===r.playerUID)){toast('That account is already linked to an entry');await ref.update({status:'rejected'});return;}
-    await saveED({players:ed.players.map(p=>p.id===r.playerId?{...p,playerUID:r.playerUID}:p)});
+  // Work on the entry's own event, whichever event is showing
+  const prev=curEvent; if(r.event&&(localT.events||[]).includes(r.event))curEvent=r.event;
+  try{
+    const ed=getED(localT);
+    const ref=regCol(localT.id).doc(rid);
+    if(r.type==='link'){
+      if(!ed.players.some(p=>p.id===r.playerId)){toast('That entry is no longer in this event');await ref.update({status:'rejected'});return;}
+      if(r.playerUID&&ed.players.some(p=>p.playerUID===r.playerUID)){toast('That account is already linked to an entry');await ref.update({status:'rejected'});return;}
+      const save=saveED({players:ed.players.map(p=>p.id===r.playerId?{...p,playerUID:r.playerUID}:p)}); curEvent=prev; await save;
+      await ref.update({status:'approved'});
+      toast(r.name+' linked to their entry');return;
+    }
+    if(ed.bracket||(ed.status||'setup')!=='setup'){toast('That event\'s draw has been made. Add the player by hand if there is room.');return;}
+    const name=regEntryName(r).slice(0,100);
+    const maxP=localT.maxPlayers||0;
+    if(maxP>0&&ed.players.length>=maxP){
+      const save=saveED({waitlist:[...(ed.waitlist||[]),{id:'W'+Date.now(),name,addedAt:Date.now()}]}); curEvent=prev; await save;
+      await ref.update({status:'approved_waitlist'});
+      toast(name+' accepted onto the waitlist (event full)');return;
+    }
+    const save=saveED({players:[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name,seed:ed.players.length+1,playerUID:r.playerUID||null}]}); curEvent=prev; await save;
     await ref.update({status:'approved'});
-    toast(r.name+' linked to their entry');return;
-  }
-  const maxP=localT.maxPlayers||0;
-  if(maxP>0&&ed.players.length>=maxP){
-    // Send to waitlist instead
-    await saveED({waitlist:[...(ed.waitlist||[]),{id:'W'+Date.now(),name:r.name,addedAt:Date.now()}]});
-    await ref.update({status:'approved_waitlist'});
-    toast(r.name+' approved → waitlist (event full)');return;
-  }
-  await saveED({players:[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name:r.name,seed:ed.players.length+1,playerUID:r.playerUID||null}]});
-  await ref.update({status:'approved'});
-  toast(r.name+' approved and added!');
+    toast(name+' accepted');
+  }finally{ curEvent=prev; }
 }
 
 async function rejectReg(rid) {
@@ -2229,55 +2604,12 @@ async function rejectReg(rid) {
 
 async function approveAllRegs() {
   if (lockedGuard()) return;
-  const pending=regsForEvent().filter(r=>r.status==='pending');
+  const pending=tRegs.filter(r=>r.status==='pending'&&(!entryFilter||r.event===entryFilter));
   for(const r of pending)await approveReg(r.id);
-  toast(`Approved ${pending.length} registrations`);
+  toast(`Accepted ${pending.length} entr${pending.length===1?"y":"ies"}`);
 }
 
-// Public registration (triggered from URL param or button on public view)
-function showPublicRegForm() {
-  if(!localT){toast('No tournament loaded');return;}
-  if(isLocked(localT)){toast('Entries are closed: results are locked.');return;}
-  const evLabel=curEvent?(EVENTS[curEvent]||curEvent):'';
-  document.getElementById('scoreModal').style.display='none';
-  const overlay=document.createElement('div');
-  overlay.className='overlay';overlay.id='regOverlay';overlay.style.zIndex='1100';
-  overlay.onclick=e=>{if(e.target===overlay)overlay.remove();};
-  overlay.innerHTML=`<div class="modal" style="max-width:440px">
-    <div class="modal-title">Request to enter${evLabel?' '+esc(evLabel):''}</div>
-    <div class="modal-sub">${esc(localT.name)}</div>
-    <div id="regErr" class="error-msg" style="display:none"></div>
-    <div class="field"><label for="regName">Your name</label><input class="input" id="regName" maxlength="60" value="${esc(currentUser?.displayName||'')}"/></div>
-    ${isDoublesEvent(curEvent)?`<div class="field"><label for="regPartner">Partner</label><input class="input" id="regPartner" maxlength="38"/><div class="hint">Leave blank if you need a partner.</div></div>`:''}
-    <div class="field"><label for="regEmail">Email</label><input class="input" id="regEmail" type="email" maxlength="200" value="${esc(currentUser?.email||'')}"/><div class="hint">Only the organizers see this.</div></div>
-    <div class="field"><label for="regNote">Note for the organizer <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" id="regNote" maxlength="300" placeholder="Level, availability…"/></div>
-    <div class="modal-actions">
-      <button class="btn btn-ghost" onclick="document.getElementById('regOverlay').remove()">Cancel</button>
-      <button class="btn btn-primary" onclick="submitRegistration()">Send request</button>
-    </div>
-  </div>`;
-  document.body.appendChild(overlay);
-}
 
-async function submitRegistration(){
-  const name=document.getElementById('regName')?.value.trim();
-  const email=document.getElementById('regEmail')?.value.trim();
-  const note=document.getElementById('regNote')?.value.trim();
-  const showErr=m=>{const e=document.getElementById('regErr');if(e){e.textContent=m;e.style.display='block';}};
-  if(!name){showErr('Name required');return;}
-  const partner=document.getElementById('regPartner')?.value.trim();
-  const entryName=(partner?name+' / '+partner:name).slice(0,100);
-  try{
-    if(currentUser){
-      const mine=await regCol(localT.id).where('playerUID','==',currentUser.uid).get();
-      if(mine.docs.some(d=>d.data().status==='pending'&&d.data().type==='register'&&(d.data().event||null)===(curEvent||null))){showErr('You already have a request waiting for this event');return;}
-    }
-    await regCol(localT.id).add({type:'register',event:curEvent||null,name:entryName,email:(email||'').slice(0,200),note:(note||'').slice(0,300),
-      status:'pending',playerUID:currentUser?.uid||null,submittedAt:Date.now()});
-  }catch(e){showErr("Couldn't send your request: "+e.message);return;}
-  document.getElementById('regOverlay')?.remove();
-  toast('Registration submitted! The organizer will review your request.');
-}
 
 // ═══════════════════════════════════════════════════════════
 //  COURT SCHEDULING
@@ -2389,6 +2721,9 @@ function closeQR(){document.getElementById('qrModal').style.display='none';}
 let wantChangePw = new URLSearchParams(location.search).get('changePassword')==='1';
 
 function afterTournamentRender(t){
+  // The forced prompt is only for the owner of a tournament without a password: close it after sign-out, or once set elsewhere
+  const forcedPw=document.getElementById('pwOverlay');
+  if (forcedPw?.dataset.forced && (!isOwnerOf(t) || t.hasPassword)) forcedPw.remove();
   if (document.getElementById('pwOverlay')) return;
   if (wantChangePw && t.id===new URLSearchParams(location.search).get('id')) {
     if (!currentUser) { toast('Sign in as the tournament creator to change its password'); return; }
@@ -2436,6 +2771,7 @@ function openPwModal(forced=false){
       <div class="form-section" style="margin-top:18px">Co-organizers</div>
       ${orgList}`:''}
   `);
+  if(forced)document.getElementById('pwOverlay').dataset.forced='1';
 }
 
 async function savePassword(forced){

@@ -372,7 +372,8 @@ service cloud.firestore {
         allow create: if exists(/databases/$(database)/documents/webTournaments/$(id))
           && !isLocked(tournament())
           && request.resource.data.keys().hasOnly(
-               ['type', 'event', 'name', 'email', 'note', 'status', 'playerUID', 'playerId', 'submittedAt'])
+               ['type', 'event', 'name', 'email', 'note', 'status', 'playerUID', 'playerId', 'submittedAt',
+                'partner', 'needPartner', 'phone', 'club', 'level', 'fee', 'groupId'])
           && request.resource.data.type in ['register', 'link']
           && request.resource.data.status == 'pending'
           && request.resource.data.name is string
@@ -381,11 +382,25 @@ service cloud.firestore {
           && optionalString(request.resource.data, 'email', 200)
           && optionalString(request.resource.data, 'note', 300)
           && optionalString(request.resource.data, 'playerId', 60)
+          && optionalString(request.resource.data, 'partner', 60)
+          && optionalString(request.resource.data, 'phone', 30)
+          && optionalString(request.resource.data, 'club', 80)
+          && optionalString(request.resource.data, 'level', 40)
+          && optionalString(request.resource.data, 'groupId', 40)
+          && (!('needPartner' in request.resource.data) || request.resource.data.needPartner is bool)
+          && (!('fee' in request.resource.data)
+              || (request.resource.data.fee is number && request.resource.data.fee >= 0 && request.resource.data.fee <= 10000))
           && (request.resource.data.get('playerUID', null) == null
               || (signedIn() && request.resource.data.playerUID == request.auth.uid));
         allow read: if manages(tournament())
           || (signedIn() && resource.data.get('playerUID', null) == request.auth.uid);
-        allow update, delete: if manages(tournament());
+        // Organizers review entries and record payments. The player who sent an entry (a guest
+        // knows its id from sending it) may only report that they have paid.
+        allow update: if manages(tournament())
+          || (onlyChanges(['paidReported', 'paidReportedAt'])
+              && request.resource.data.paidReported == true
+              && request.resource.data.paidReportedAt is number);
+        allow delete: if manages(tournament());
       }
     }
 
