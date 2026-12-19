@@ -181,6 +181,8 @@ final class SignupEventFlowTests: EmulatorTestCase {
         let r = try await roster(id)
         XCTAssertEqual(r.count, 1)
         XCTAssertEqual(r.waitlist, [players[2].uid])
+        // Only Riley can read Riley's notifications (firestore.rules)
+        try await signIn(players[1])
         try await eventually("Riley's push") { try await self.notifications(for: self.players[1].uid).count > 0 }
         let push = try await notifications(for: players[1].uid).first { $0["type"] as? String == "event_waitlist_promoted" }
         XCTAssertEqual(push?["eventId"] as? String, id)
@@ -233,6 +235,66 @@ final class SignupEventFlowTests: EmulatorTestCase {
         fm.toggleSignupPaid(eventId: id, signupId: signupId, paid: true)
         let confirmed = try await loadEvent(id) { $0.paidCount == 1 }
         XCTAssertEqual(confirmed.selfReportedCount, 0)
+    }
+
+    // MARK: - Sign-up history marker
+
+    /// The `lastChange` marker the logSignupHistory function reads to tell who made a change.
+    private func lastChange(_ id: String) async throws -> [String: Any] {
+        let doc = try await data("signupEvents/\(id)")
+        return try XCTUnwrap(doc?["lastChange"] as? [String: Any], "no lastChange marker")
+    }
+
+    func testAPlayerCancellingIsRecordedAsTheirWithdrawal() async throws {
+        let id = try await createEvent(max: 2)
+        _ = try await signUp(players[0], id)
+        var marker = try await lastChange(id)
+        XCTAssertEqual(marker["action"] as? String, "signed_up")
+        XCTAssertEqual(marker["by"] as? String, players[0].uid)
+
+        let event = try await loadEvent(id) { $0.signups.count == 1 }
+        try await succeed("cancelMySignup") { done in fm.cancelMySignup(event: event, completion: done) }
+        marker = try await lastChange(id)
+        XCTAssertEqual(marker["action"] as? String, "withdrew")
+        XCTAssertEqual(marker["by"] as? String, players[0].uid)
+        XCTAssertEqual(marker["key"] as? String, event.signups.first?.id)
+        XCTAssertNotNil(marker["at"] as? Timestamp)
+    }
+
+    func testAnOrganizerRemovingAPlayerIsRecordedAsARemoval() async throws {
+        let id = try await createEvent(max: 2)
+        _ = try await signUp(players[0], id)
+        let keys = try await roster(id).keys
+        let key = try XCTUnwrap(keys[players[0].uid])
+        try await signIn(organizer)
+        try await succeed("remove") { done in fm.removeSignupFromEvent(eventId: id, signupId: key, completion: done) }
+        let marker = try await lastChange(id)
+        XCTAssertEqual(marker["action"] as? String, "removed")
+        XCTAssertEqual(marker["by"] as? String, organizer.uid)
+        XCTAssertEqual(marker["key"] as? String, key)
+    }
+
+    func testWaitlistAndPaymentChangesNameWhoMadeThem() async throws {
+        let id = try await createEvent(max: 1, fee: 8, selfReport: true)
+        _ = try await signUp(players[0], id)
+        try await joinWaitlist(players[1], id)
+        var marker = try await lastChange(id)
+        XCTAssertEqual([marker["action"] as? String, marker["by"] as? String], ["joined_waitlist", players[1].uid])
+
+        try await succeed("leaveEventWaitlist") { done in fm.leaveEventWaitlist(eventId: id, completion: done) }
+        marker = try await lastChange(id)
+        XCTAssertEqual([marker["action"] as? String, marker["by"] as? String], ["left_waitlist", players[1].uid])
+
+        try await signIn(players[0])
+        _ = try await loadEvent(id) { $0.signups.contains { $0.userId == self.players[0].uid } }
+        try await succeed("selfReportEventPaid") { done in fm.selfReportEventPaid(eventId: id, completion: done) }
+        marker = try await lastChange(id)
+        XCTAssertEqual([marker["action"] as? String, marker["by"] as? String], ["reported_paid", players[0].uid])
+
+        try await signIn(organizer)
+        try await succeed("updateSignupEventCapacity") { done in fm.updateSignupEventCapacity(eventId: id, newMax: 3, completion: done) }
+        marker = try await lastChange(id)
+        XCTAssertEqual([marker["action"] as? String, marker["by"] as? String], ["capacity", organizer.uid])
     }
 
     // MARK: - Weekly roll-forward

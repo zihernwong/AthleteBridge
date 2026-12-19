@@ -2121,6 +2121,16 @@ class FirestoreManager: ObservableObject {
         return keys.map { "\(placeId)__\(year)__\($0.replacingOccurrences(of: "/", with: "_"))" }
     }
 
+    /// "Who did this" marker sent with each sign-up change. The logSignupHistory Cloud Function reads it to tell
+    /// a player withdrawing from an organizer removing them (same field Android and the web write). The rules
+    /// only accept a marker that names the signed-in user.
+    static func withSignupChange(_ fields: [String: Any], _ action: String, key: String? = nil) -> [String: Any] {
+        guard let uid = Auth.auth().currentUser?.uid else { return fields }
+        var out = fields
+        out["lastChange"] = ["by": uid, "action": action, "key": key ?? NSNull(), "at": FieldValue.serverTimestamp()] as [String: Any]
+        return out
+    }
+
     /// Cancel the current user's own signup; the first waitlisted player moves up.
     func cancelMySignup(event: SignupEvent, completion: ((Error?) -> Void)? = nil) {
         guard let uid = Auth.auth().currentUser?.uid,
@@ -2128,7 +2138,7 @@ class FirestoreManager: ObservableObject {
             completion?(NSError(domain: "FirestoreManager", code: 404, userInfo: [NSLocalizedDescriptionKey: "Signup not found"]))
             return
         }
-        removeSignupFromEvent(eventId: event.id, signupId: mine.id, completion: completion)
+        removeSignupFromEvent(eventId: event.id, signupId: mine.id, action: "withdrew", completion: completion)
     }
 
     /// `acceptedWaiver` must be true when the event has waiver text. Signups that haven't
@@ -2212,10 +2222,10 @@ class FirestoreManager: ObservableObject {
                 "paid": false
             ]
             if !waiver.isEmpty { signupData["waiverAcceptedAt"] = Timestamp(date: Date()) }
-            var update: [String: Any] = [
+            var update: [String: Any] = Self.withSignupChange([
                 "signups.\(key)": signupData,
                 "signupCount": FieldValue.increment(Int64(1))
-            ]
+            ], "signed_up", key: key)
             // Signing up directly takes the player off the waitlist, so a later promotion can't add them twice
             for (waitKey, value) in data["waitlist"] as? [String: Any] ?? [:]
             where ((value as? [String: Any])?["userId"] as? String) == uid {
@@ -2234,7 +2244,8 @@ class FirestoreManager: ObservableObject {
         }
     }
 
-    func removeSignupFromEvent(eventId: String, signupId: String, completion: ((Error?) -> Void)? = nil) {
+    /// `action` is "withdrew" when players cancel their own sign-up, "removed" when an organizer takes them off.
+    func removeSignupFromEvent(eventId: String, signupId: String, action: String = "removed", completion: ((Error?) -> Void)? = nil) {
         let ref = self.db.collection("signupEvents").document(eventId)
         db.runTransaction({ transaction, errorPointer -> Any? in
             let snapshot: DocumentSnapshot
@@ -2246,10 +2257,10 @@ class FirestoreManager: ObservableObject {
             }
             // Already gone (a double tap, or the player cancelled first): don't free a second spot
             guard let signups = snapshot.data()?["signups"] as? [String: Any], signups[signupId] != nil else { return false }
-            transaction.updateData([
+            transaction.updateData(Self.withSignupChange([
                 "signups.\(signupId)": FieldValue.delete(),
                 "signupCount": FieldValue.increment(Int64(-1))
-            ], forDocument: ref)
+            ], action, key: signupId), forDocument: ref)
             return true
         }) { [weak self] removed, err in
             if let err = err {
@@ -2303,7 +2314,8 @@ class FirestoreManager: ObservableObject {
                 errorPointer?.pointee = NSError(domain: "FirestoreManager", code: 409, userInfo: [NSLocalizedDescriptionKey: "You're already signed up"])
                 return nil
             }
-            transaction.updateData(["waitlist.\(key)": entry], forDocument: ref)
+            transaction.updateData(Self.withSignupChange(["waitlist.\(key)": entry], "joined_waitlist", key: key),
+                                   forDocument: ref)
             return nil
         }) { [weak self] _, err in
             if err == nil { DispatchQueue.main.async { self?.fetchSignupEvents() } }
@@ -2320,7 +2332,7 @@ class FirestoreManager: ObservableObject {
                 ((value as? [String: Any])?["userId"] as? String) == uid
             }?.key
             guard let key = key else { completion?(nil); return }
-            ref.updateData(["waitlist.\(key)": FieldValue.delete()]) { err in
+            ref.updateData(Self.withSignupChange(["waitlist.\(key)": FieldValue.delete()], "left_waitlist", key: key)) { err in
                 if err == nil { DispatchQueue.main.async { self?.fetchSignupEvents() } }
                 completion?(err)
             }
@@ -2372,7 +2384,7 @@ class FirestoreManager: ObservableObject {
             }
             guard !update.isEmpty else { return nil }
             update["signupCount"] = count
-            transaction.updateData(update, forDocument: ref)
+            transaction.updateData(Self.withSignupChange(update, "promoted"), forDocument: ref)
             return ["uids": promotedUids, "title": data["title"] as? String ?? "an event", "placeId": data["placeId"] as? String ?? ""]
         }) { [weak self] result, err in
             guard let self = self, err == nil, let info = result as? [String: Any] else { return }
@@ -2402,7 +2414,10 @@ class FirestoreManager: ObservableObject {
             return
         }
         let ref = self.db.collection("signupEvents").document(eventId)
-        ref.updateData(["signups.\(mine.id).selfPaid": true]) { [weak self] err in
+        ref.updateData(Self.withSignupChange([
+            "signups.\(mine.id).selfPaid": true,
+            "signups.\(mine.id).selfPaidAt": FieldValue.serverTimestamp()
+        ], "reported_paid", key: mine.id)) { [weak self] err in
             if let err = err {
                 print("selfReportEventPaid error: \(err)")
                 completion?(err)
@@ -2427,7 +2442,7 @@ class FirestoreManager: ObservableObject {
 
     func toggleSignupPaid(eventId: String, signupId: String, paid: Bool) {
         let ref = self.db.collection("signupEvents").document(eventId)
-        ref.updateData(["signups.\(signupId).paid": paid]) { [weak self] err in
+        ref.updateData(Self.withSignupChange(["signups.\(signupId).paid": paid], paid ? "paid" : "unpaid", key: signupId)) { [weak self] err in
             if let err = err {
                 print("toggleSignupPaid error: \(err)")
                 return
@@ -2438,7 +2453,7 @@ class FirestoreManager: ObservableObject {
 
     func updateSignupEventCapacity(eventId: String, newMax: Int, completion: ((Error?) -> Void)? = nil) {
         let ref = self.db.collection("signupEvents").document(eventId)
-        ref.updateData(["maxSignups": newMax]) { [weak self] err in
+        ref.updateData(Self.withSignupChange(["maxSignups": newMax], "capacity")) { [weak self] err in
             if let err = err {
                 print("updateSignupEventCapacity error: \(err)")
                 completion?(err)
