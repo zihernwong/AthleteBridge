@@ -63,6 +63,9 @@
     .linkbtn:hover{text-decoration:underline}
     .login-box{border:1px solid var(--line);background:#fafbfc;border-radius:var(--r);padding:14px;margin-bottom:4px}
     .mine{text-align:left}
+    .paystate{font-size:14px;font-weight:600;margin-top:14px;padding:9px 12px;border-radius:var(--r);border-left:3px solid}
+    .paystate.ok{color:var(--green-800);background:var(--green-50);border-color:var(--green)}
+    .paystate.wait{color:#7a4a00;background:#fdf6e7;border-color:#d89a2b}
     @media(max-width:560px){.card{margin:0 12px;padding:22px 18px}}
   </style>
 </head>
@@ -135,7 +138,9 @@
           return;
         }
         if (!res.ok) throw new Error('Failed to load event');
-        renderEvent(await res.json());
+        const ev = await res.json();
+        if (ev.feeUSD && mySignup(ev)) ev.myPay = await myPaymentState();
+        renderEvent(ev);
       } catch (err) {
         notFound('Something went wrong', 'Unable to load event details. Please try again later.');
       }
@@ -180,6 +185,48 @@
         : `<hr class="divider" /><div class="success-text">Please bring ${feeText} to the event.</div>`;
     }
 
+    // Your own payment state comes from a POST (with your cancel token or login), not the public GET
+    async function myPaymentState() {
+      const saved = savedSignup() || {};
+      try {
+        const res = await fetch('/api/signup?event=' + encodeURIComponent(eventId) + '&action=status', {
+          method: 'POST', headers: await authHeaders(),
+          body: JSON.stringify({ signupId: saved.signupId, cancelToken: saved.cancelToken })
+        });
+        return res.ok ? await res.json() : null;
+      } catch { return null; }
+    }
+
+    // Pay button, plus "I've paid" when the organizer lets players report payment (they confirm it)
+    function myPayHtml(ev) {
+      if (!ev || !ev.feeUSD) return '';
+      const p = ev.myPay || {};
+      if (p.paid) return `<div class="paystate ok">Payment confirmed by the organizer ✓</div>`;
+      if (p.selfPaid) return `<div class="paystate wait">You said you've paid · waiting for the organizer to confirm</div>`;
+      return payHtml(ev) + (ev.allowSelfReportPaid
+        ? `<button class="btn ghost" id="paidBtn" style="margin-top:10px" onclick="handlePaid()">I've paid</button>
+           <div id="paidError" class="error-msg" style="display:none"></div>` : '');
+    }
+
+    async function handlePaid() {
+      const btn = document.getElementById('paidBtn');
+      btn.disabled = true; btn.textContent = 'Saving...';
+      const saved = savedSignup() || {};
+      try {
+        const res = await fetch('/api/signup?event=' + encodeURIComponent(eventId) + '&action=paid', {
+          method: 'POST', headers: await authHeaders(),
+          body: JSON.stringify({ signupId: saved.signupId, cancelToken: saved.cancelToken })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) { await loadEvent(); return; }
+        throw new Error(data.error || 'Could not save');
+      } catch (err) {
+        btn.disabled = false; btn.textContent = "I've paid";
+        const el = document.getElementById('paidError');
+        if (el) { el.textContent = err.message || 'Network error. Please try again.'; el.style.display = 'block'; }
+      }
+    }
+
     function warningHtml(count, limit) {
       if (!count) return '';
       const left = Math.max(0, limit - count);
@@ -207,7 +254,7 @@
             </button>
             <div id="cancelError" class="error-msg" style="display:none"></div>`}
         </div>
-        ${payHtml(ev)}`;
+        ${myPayHtml(ev)}`;
     }
 
     function accountHtml(ev) {
@@ -372,7 +419,7 @@
             <div class="success-title">You're signed up!</div>
             <div class="success-text">${escapeHtml(name)}, you've been registered for this event.</div>
             ${warningHtml(data.noShows, data.noShowLimit)}
-            ${payHtml(currentEvent)}
+            ${myPayHtml(currentEvent)}
             <hr class="divider" />
             <div class="success-text" style="font-size:0.85rem">Plans change? Come back to this page to cancel your spot.</div>
             <button class="btn ghost" style="margin-top:12px" onclick="loadEvent()">Back to event</button>`;

@@ -200,13 +200,36 @@ service cloud.firestore {
     // Drop-in events: the creator or the club's admins manage one; anyone may change only the sign-up
     // fields (signing up, joining the waitlist, dropping out).
     function managesEvent(ev) { return signedIn() && (ev.get('createdBy', '') == me() || clubAdminOf(ev.get('placeId', ''))); }
+    // Sign-ups open at opensAt, or opensHoursBefore the event (0 / missing = right away).
+    function signupsOpen(ev) {
+      return ev.get('opensAt', null) != null
+        ? request.time >= ev.opensAt
+        : (ev.get('opensHoursBefore', 0) == 0
+            || request.time >= ev.eventDate - duration.value(int(ev.opensHoursBefore), 'h'));
+    }
+    // The write puts someone new on the list or the waitlist (not just someone leaving or paying).
+    function addsPlayers() {
+      return request.resource.data.get('signupCount', 0) > resource.data.get('signupCount', 0)
+        || request.resource.data.get('waitlist', {}).size() > resource.data.get('waitlist', {}).size();
+    }
+    // The "who did this" marker read by the sign-up history can only name the writer.
+    function ownMarker() {
+      return !changed().hasAny(['lastChange']) || request.resource.data.lastChange.by == me();
+    }
     match /signupEvents/{eventId} {
       allow read: if signedIn();
       allow create: if signedIn()
         && (request.resource.data.get('createdBy', '') == me() || clubAdminOf(request.resource.data.get('placeId', '')));
       allow update: if managesEvent(resource.data)
-        || (signedIn() && onlyChanges(['signups', 'waitlist', 'signupCount', 'updatedAt']));
+        || (signedIn() && onlyChanges(['signups', 'waitlist', 'signupCount', 'updatedAt', 'lastChange'])
+            && ownMarker() && (!addsPlayers() || signupsOpen(resource.data)));
       allow delete: if managesEvent(resource.data);
+
+      // Written only by the logSignupHistory Cloud Function; organizers read it.
+      match /history/{entryId} {
+        allow read: if managesEvent(get(/databases/$(database)/documents/signupEvents/$(eventId)).data);
+        allow write: if false;
+      }
     }
     // No-show warnings: marked by club admins or coaches (event organizers); readable when signing up.
     match /noShowRecords/{recordId} {

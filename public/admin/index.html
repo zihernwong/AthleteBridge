@@ -293,6 +293,10 @@
     }
 
     function tsDate(v) { return v && v.toDate ? v.toDate() : null; }
+    // "Who did this" marker that the sign-up history (logSignupHistory function) reads with each write
+    function mark(action, key) {
+      return { lastChange: { by: state.user.uid, action, key: key || null, at: FV.serverTimestamp() } };
+    }
 
     function parseEvent(doc) {
       const d = doc.data();
@@ -400,6 +404,60 @@
       return ids.size;
     }
 
+    // Sign-up history (written by the logSignupHistory Cloud Function), newest first
+    let historyUnsub = null;
+    function watchHistory(ev) {
+      if (state.historyFor === ev.id) return;
+      if (historyUnsub) historyUnsub();
+      state.historyFor = ev.id;
+      state.history = [];
+      historyUnsub = events().doc(ev.id).collection('history').orderBy('at', 'desc').limit(300)
+        .onSnapshot(snap => {
+          state.history = snap.docs.map(d => d.data()).sort((a, b) =>
+            (tsDate(b.at) - tsDate(a.at)) || ((b.seq || 0) - (a.seq || 0)));
+          render();
+        }, err => console.error('history', err));
+    }
+    const HISTORY_TEXT = {
+      signed_up: e => `${e.name} signed up ${e.source === 'app' ? 'in the app' : 'on the web'}`,
+      added_by_organizer: e => `${e.name} was added by the organizer`,
+      promoted: e => `${e.name} moved up from the waitlist`,
+      withdrew: e => `${e.name} withdrew`,
+      removed: e => `${e.name} was removed by the organizer`,
+      left: e => `${e.name} withdrew or was removed`,
+      joined_waitlist: e => `${e.name} joined the waitlist`,
+      left_waitlist: e => `${e.name} left the waitlist`,
+      removed_from_waitlist: e => `${e.name} was removed from the waitlist`,
+      reported_paid: e => `${e.name} says they've paid — confirm in the list above`,
+      payment_confirmed: e => `${e.name}'s payment was confirmed`,
+      marked_paid: e => `${e.name} was marked paid`,
+      marked_unpaid: e => `${e.name} was marked unpaid`,
+      capacity_changed: e => `Capacity changed from ${e.from} to ${e.to}`
+    };
+    const HISTORY_BADGE = {
+      signed_up: ['green', 'Joined'], added_by_organizer: ['green', 'Added'], promoted: ['green', 'Moved up'],
+      withdrew: ['red', 'Withdrew'], removed: ['red', 'Removed'], left: ['red', 'Left'],
+      joined_waitlist: ['orange', 'Waitlist'], left_waitlist: ['orange', 'Waitlist'], removed_from_waitlist: ['orange', 'Waitlist'],
+      reported_paid: ['blue', 'Payment'], payment_confirmed: ['blue', 'Payment'], marked_paid: ['blue', 'Payment'],
+      marked_unpaid: ['blue', 'Payment'], capacity_changed: ['', 'Capacity']
+    };
+    function historyHTML() {
+      const list = state.history || [];
+      const withdrew = list.filter(e => ['withdrew', 'left'].includes(e.type)).length;
+      const rows = list.map(e => {
+        const [color, label] = HISTORY_BADGE[e.type] || ['', e.type];
+        const text = (HISTORY_TEXT[e.type] || (x => x.type))({ ...e, name: e.name || 'Someone' });
+        return `<tr><td class="hide-sm" style="white-space:nowrap;color:var(--muted)">${esc(fmt.short(tsDate(e.at) || new Date()))}</td>
+          <td><span class="badge ${color}">${label}</span></td><td>${esc(text)}${e.email ? `<div class="sub">${esc(e.email)}</div>` : ''}</td></tr>`;
+      }).join('');
+      return `
+        <div class="card" style="margin-top:16px">
+          <h2>Activity <span class="count">(${list.length})</span></h2>
+          <p style="color:var(--muted);font-size:13px;margin-bottom:10px">Every sign-up, withdrawal, waitlist move and payment, from the app and the web.${withdrew ? ` ${withdrew} withdrew.` : ''}</p>
+          ${rows ? `<table><tbody>${rows}</tbody></table>` : '<p style="color:var(--muted)">Nothing yet.</p>'}
+        </div>`;
+    }
+
     function watchNoShows(ev) {
       const scope = `${ev.placeId}__${eventYear(ev)}`;
       if (state.noShowScope === scope) return;
@@ -460,6 +518,8 @@
       state.places = {};
       state.loaded = { places: false, events: false };
       state.openId = null;
+      if (historyUnsub) { historyUnsub(); historyUnsub = null; }
+      state.historyFor = null;
       if (!user) {
         document.getElementById('topbar').classList.add('hidden');
         renderLogin();
@@ -543,7 +603,7 @@
       }
       const ev = state.openId && state.events.find(e => e.id === state.openId);
       if (state.openId && !ev) state.openId = null;
-      if (ev) watchNoShows(ev);
+      if (ev) { watchNoShows(ev); watchHistory(ev); }
       main.innerHTML = ev ? detailHTML(ev) : listHTML();
     }
 
@@ -725,6 +785,8 @@
           <p style="color:var(--muted);font-size:13px;margin-bottom:10px">The first person moves up automatically when a spot opens.</p>
           <table><tbody>${waitRows}</tbody></table>
         </div>` : ''}
+
+        ${historyHTML()}
 
         <div style="margin-top:24px;text-align:right">
           <button class="btn danger small" data-action="delete">Delete event</button>
@@ -910,7 +972,7 @@
           if (editing) {
             const update = {};
             for (const [k, v] of Object.entries(fields)) update[k] = v === null ? FV.delete() : v;
-            await events().doc(ev.id).update(update);
+            await events().doc(ev.id).update({ ...update, ...mark('edited') });
             if (max > ev.maxSignups) await promoteFromWaitlist(ev.id);
             toast('Event updated');
           } else {
@@ -992,7 +1054,8 @@
             paid: !!(paidBox && paidBox.checked),
             addedByAdmin: true
           },
-          signupCount: FV.increment(1)
+          signupCount: FV.increment(1),
+          ...mark('added', id)
         });
         closeModal();
         toast(`${name} added`);
@@ -1016,7 +1079,7 @@
         e.preventDefault();
         const max = parseInt(root.querySelector('#c_max').value, 10);
         if (!max || max < ev.signupCount) return;
-        await events().doc(ev.id).update({ maxSignups: max });
+        await events().doc(ev.id).update({ maxSignups: max, ...mark('capacity') });
         if (max > ev.maxSignups) await promoteFromWaitlist(ev.id);
         closeModal();
         toast('Capacity updated');
@@ -1051,7 +1114,7 @@
         }
         if (moved.length) {
           update.signupCount = FV.increment(moved.length);
-          tx.update(ref, update);
+          tx.update(ref, { ...update, ...mark('promoted') });
         }
         return { moved, title: d.title || 'an event', placeId: d.placeId || '' };
       });
@@ -1159,18 +1222,20 @@
             break;
           }
           case 'paid':
-            await events().doc(ev.id).update({ [`signups.${el.dataset.sid}.paid`]: el.dataset.paid === '1' });
+            await events().doc(ev.id).update({ [`signups.${el.dataset.sid}.paid`]: el.dataset.paid === '1',
+              ...mark(el.dataset.paid === '1' ? 'paid' : 'unpaid', el.dataset.sid) });
             break;
           case 'remove':
             if (await confirmModal('Remove player?', `${el.dataset.name} will be removed from this event. If anyone is on the waitlist, the first person moves up.`, 'Remove')) {
-              await events().doc(ev.id).update({ [`signups.${el.dataset.sid}`]: FV.delete(), signupCount: FV.increment(-1) });
+              await events().doc(ev.id).update({ [`signups.${el.dataset.sid}`]: FV.delete(), signupCount: FV.increment(-1),
+                ...mark('removed', el.dataset.sid) });
               await promoteFromWaitlist(ev.id);
               toast('Player removed');
             }
             break;
           case 'removeWait':
             if (await confirmModal('Remove from waitlist?', `${el.dataset.name} will be taken off the waitlist.`, 'Remove')) {
-              await events().doc(ev.id).update({ [`waitlist.${el.dataset.sid}`]: FV.delete() });
+              await events().doc(ev.id).update({ [`waitlist.${el.dataset.sid}`]: FV.delete(), ...mark('removed', el.dataset.sid) });
             }
             break;
           case 'delete':
