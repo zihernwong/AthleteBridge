@@ -18,6 +18,10 @@
       ],
       "rewrites": [
         {
+          "source": "/",
+          "destination": "/tournament/index.html"
+        },
+        {
           "source": "/api/signup",
           "function": "signupApi"
         },
