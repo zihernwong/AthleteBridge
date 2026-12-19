@@ -22,6 +22,11 @@
     /* Tournament Manager: page-specific styles on top of /assets/ab.css */
     .main{min-height:calc(100vh - 57px)}
     .tight>*+*{margin-top:8px}
+    .lvl-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+    .lvl-grid .field{margin-bottom:12px}
+    .lvl-grid label{font-size:13px}
+    .lvl{display:inline-block;min-width:26px;padding:1px 8px;border-radius:999px;background:var(--navy-50);color:var(--navy);font-weight:600;font-size:12px;text-align:center}
+    .lvl-sel{width:auto;min-width:96px;padding-top:3px;padding-bottom:3px}
     .flight+.flight{margin-top:28px;padding-top:20px;border-top:1px solid var(--line-2)}
     .fl-h{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:16px}
     .fl-note{font-size:13px;margin:4px 0 14px}
@@ -1163,6 +1168,83 @@ function flightsView(t){
   }).join('');
 }
 
+// ═══════════════════════════════════════════════════════════
+//  PLAYER LEVELS (self-estimated per category; organizers seed draws with them)
+// ═══════════════════════════════════════════════════════════
+const LEVELS=['Open','A','B','C','D','Beginner'];   // strongest first
+const LEVEL_CATS={singles:'Singles',doubles:'Doubles',mixed:'Mixed doubles'};
+const levelRank=l=>{ const i=LEVELS.indexOf(l); return i<0?99:i; };
+function levelCat(ev){ return !ev?'singles':/mixed/.test(ev)?'mixed':/doubles/.test(ev)?'doubles':'singles'; }
+// Free-text level from the entry form ("a", "B flight", "open") → a level on the scale, or null
+function normLevel(v){
+  const s=String(v||'').trim().toLowerCase().replace(/\s*(flight|level|player)s?$/,'');
+  return LEVELS.find(l=>l.toLowerCase()===s)||null;
+}
+function levelSelects(levels,prefix){
+  levels=levels||{};
+  return `<div class="lvl-grid">${Object.entries(LEVEL_CATS).map(([k,label])=>`
+    <div class="field"><label for="${prefix}${k}" title="${label}">${k==='mixed'?'Mixed':label}</label>
+      <select class="input" id="${prefix}${k}"><option value="">Not sure</option>${LEVELS.map(l=>`<option ${levels[k]===l?'selected':''}>${l}</option>`).join('')}</select></div>`).join('')}</div>`;
+}
+function readLevels(prefix){
+  const out={};
+  Object.keys(LEVEL_CATS).forEach(k=>{ const v=document.getElementById(prefix+k)?.value; if(v)out[k]=v; });
+  return out;
+}
+function levelsPanel(p,isMe){
+  const lv=p.levels||{};
+  if(!isMe){
+    const known=Object.entries(LEVEL_CATS).filter(([k])=>lv[k]);
+    if(!known.length)return '';
+    return `<div class="panel"><div class="panel-h"><h3>Level</h3><span class="muted" style="font-size:12px">Their own estimate</span></div>
+      <div class="panel-b"><dl class="kv kv-tight">${known.map(([k,l])=>`<dt>${l}</dt><dd><span class="lvl">${esc(lv[k])}</span></dd>`).join('')}</dl></div></div>`;
+  }
+  return `<div class="panel"><div class="panel-h"><h3>Your level</h3></div><div class="panel-b">
+    <p class="muted" style="font-size:13px;margin-bottom:12px">Your own estimate for each category. Organizers see it when they seed draws.</p>
+    ${levelSelects(lv,'pl_')}
+    <button class="btn btn-sm btn-primary" onclick="saveMyLevels()">Save levels</button>
+  </div></div>`;
+}
+async function saveMyLevels(){
+  if(!currentUser)return;
+  const levels=readLevels('pl_');
+  try{
+    await pRef(currentUser.uid).update({levels});
+    if(myProfile)myProfile.levels=levels;
+    if(profileCache[currentUser.uid])profileCache[currentUser.uid].levels=levels;
+    toast('Levels saved');
+  }catch(e){ saveErr(e); }
+}
+// An entry's level in the current event: the organizer's setting, else the players' own estimates
+function entryLevel(p,ev){
+  if(p.level&&LEVELS.includes(p.level))return {label:p.level,rank:levelRank(p.level),set:true};
+  const cat=levelCat(ev);
+  const ls=[p.playerUID,p.playerUID2].filter(Boolean).map(u=>profileCache[u]?.levels?.[cat]).filter(l=>LEVELS.includes(l));
+  if(!ls.length)return {label:'',rank:99,set:false};
+  const rank=ls.reduce((s,l)=>s+levelRank(l),0)/ls.length;    // a team sits between its two players
+  return {label:[...new Set(ls)].join('/'),rank,set:false};
+}
+async function setEntryLevel(pid,level){
+  if(!canEdit(localT))return;
+  const ed=getED(localT);
+  try{ await saveED({players:ed.players.map(p=>p.id===pid?{...p,level:level||null}:p)}); renderTournament(); }catch(e){ if(e.message!=='locked')saveErr(e); }
+}
+// Seed by level, strongest first; entries at the same level keep their current order, unknown levels go last
+async function seedByLevel(){
+  if(!canEdit(localT))return;
+  const ed=getED(localT);
+  const players=ed.players.map((p,i)=>({p,i,r:entryLevel(p,curEvent).rank}))
+    .sort((a,b)=>a.r-b.r||a.i-b.i).map(({p},i)=>({...p,seed:i+1}));
+  try{ await saveED({players}); renderTournament(); toast('Seeded by level'); }catch(e){ if(e.message!=='locked')saveErr(e); }
+}
+function levelMix(players,ev){
+  const n={}; let unknown=0;
+  players.forEach(p=>{ const l=entryLevel(p,ev); if(!l.label){unknown++;return;} const k=LEVELS[Math.round(l.rank)]; n[k]=(n[k]||0)+1; });
+  const parts=LEVELS.filter(l=>n[l]).map(l=>`${n[l]} ${l}`);
+  if(unknown)parts.push(`${unknown} not set`);
+  return parts.join(' · ');
+}
+
 let listQuery='';
 function renderListKeepFocus(){
   const el=document.getElementById('tSearch');const pos=el?el.selectionStart:null;
@@ -1820,6 +1902,7 @@ function renderPlayerProfilePage(p) {
           <span>Overall rating</span>
           <b class="num">${ov.toFixed(1)}</b><small>out of 10</small>
         </div></div>
+        ${levelsPanel(p,isMe)}
         ${isMe&&isOrg&&myPayments&&myPayments.uid===currentUser.uid?paymentMethodsPanel():''}
         ${isMe?`<div class="panel"><div class="panel-h"><h3>Tournament organizer</h3></div><div class="panel-b">
           <p class="muted" style="margin-bottom:12px">${isOrg?'On. You can create and run tournaments and series.':'Off. Turn it on to create and run tournaments and series.'}</p>
@@ -1869,6 +1952,9 @@ function showSignUp() {
     <div class="field"><label for="aName">Full name</label><input class="input" id="aName" type="text" autocomplete="name"/></div>
     <div class="field"><label for="aEmail">Email</label><input class="input" id="aEmail" type="email" autocomplete="email"/></div>
     <div class="field"><label for="aPass">Password</label><input class="input" id="aPass" type="password" autocomplete="new-password" onkeydown="if(event.key==='Enter')doSignUp()"/><div class="hint">At least 6 characters.</div></div>
+    <div class="field"><label>Your level <span class="muted" style="font-weight:400">(optional)</span></label>
+      <div class="hint" style="margin:0 0 8px">Your own estimate for each category. Tournament organizers use it to seed draws, and you can change it later in your profile.</div>
+      ${levelSelects({},'su_')}</div>
     <label class="check opt-box">
       <input type="checkbox" id="aOrg"/>
       <span><b>I'm a tournament organizer</b> <span class="muted">(optional)</span><br><span class="muted" style="font-size:13px">Lets you create and run tournaments and series. You can change this later in your profile.</span></span>
@@ -1893,6 +1979,7 @@ async function doSignUp() {
   const email=document.getElementById('aEmail')?.value.trim();
   const pass=document.getElementById('aPass')?.value;
   const wantsOrganizer=!!document.getElementById('aOrg')?.checked;
+  const levels=readLevels('su_');
   if(!name||!email||!pass){showAuthErr('Fill in all fields');return;}
   if(pass.length<6){showAuthErr('Password must be at least 6 characters');return;}
   try {
@@ -1901,6 +1988,7 @@ async function doSignUp() {
     // Spreading a Firebase User drops uid and email (they aren't own properties), so pass them explicitly.
     await getOrCreateProfile({uid:cred.user.uid,email:cred.user.email,displayName:name});
     if(wantsOrganizer) await setOrganizerRole(true);
+    if(Object.keys(levels).length){ await pRef(cred.user.uid).update({levels}).catch(e=>console.warn('levels',e)); if(myProfile)myProfile.levels=levels; }
     toast(wantsOrganizer?'Account created! You can now create tournaments.':'Account created!'); goList();
   } catch(e){ showAuthErr(e.message); }
 }
@@ -2279,6 +2367,14 @@ function playersTab(t) {
   const waitlist = t.waitlist || [];
   const isDoubles = isDoublesEvent(curEvent);
 
+  const levelCell = p => {
+    const lv = entryLevel(p, curEvent);
+    if (!canEdit) return lv.label ? `<span class="lvl" title="${lv.set?'Set by the organizer':'Their own estimate'}">${esc(lv.label)}</span>` : '<span class="muted">–</span>';
+    const own = entryLevel({...p, level:null}, curEvent).label;
+    return `<select class="input input-sm lvl-sel" aria-label="Level" onclick="event.stopPropagation()" onchange="setEntryLevel('${p.id}',this.value)">
+      <option value="">${own?esc(own)+' (own estimate)':'Not set'}</option>${LEVELS.map(l=>`<option ${p.level===l?'selected':''}>${l}</option>`).join('')}</select>`;
+  };
+  const anyLevel = t.players.some(p=>entryLevel(p,curEvent).label);
   const rows = t.players.map((p,i)=>{
     const cached = p.playerUID ? profileCache[p.playerUID] : null;
     const ov = cached?.ratings?.overall;
@@ -2291,12 +2387,13 @@ function playersTab(t) {
       ${canEdit?`<td class="grip" title="Drag to reorder">${ic('grip')}</td>`:''}
       <td class="rank">${i+1}</td>
       <td>${p.playerUID?`<a>${esc(p.name)}</a>`:esc(p.name)}</td>
+      <td>${levelCell(p)}</td>
       <td class="r">${rating}</td>
       <td class="r">${link}${canEdit?`<button class="btn btn-xs btn-ghost" title="Remove" onclick="event.stopPropagation();removePlayer('${p.id}')">${ic('x','i-sm')}</button>`:''}</td>
     </tr>`;
   }).join('');
 
-  const table = t.players.length ? `<div class="tbl-wrap"><table class="tbl" id="playerUL"><thead><tr>${canEdit?'<th style="width:28px"></th>':''}<th class="rank">Seed</th><th>${isDoubles?'Team':'Player'}</th><th class="r">Rating</th><th class="r" style="width:1%"></th></tr></thead><tbody>${rows}</tbody></table></div>`
+  const table = t.players.length ? `<div class="tbl-wrap"><table class="tbl" id="playerUL"><thead><tr>${canEdit?'<th style="width:28px"></th>':''}<th class="rank">Seed</th><th>${isDoubles?'Team':'Player'}</th><th>Level</th><th class="r">Rating</th><th class="r" style="width:1%"></th></tr></thead><tbody>${rows}</tbody></table></div>`
     : emptyState('users',`No ${isDoubles?'teams':'players'} yet`, canEdit?'Add entries below, or share the entry link from the Entries tab.':'Entries appear here once the organizer accepts them.');
 
   const addForm = canEdit ? `<div class="panel-f">
@@ -2307,7 +2404,8 @@ function playersTab(t) {
       ${atMax?`<button class="btn btn-secondary" onclick="addToWaitlist()">Add to waitlist</button>`:`<button class="btn btn-primary" onclick="addPlayer()">Add</button>`}
       ${currentUser && !meAlreadyIn && !atMax?`<button class="btn btn-secondary" onclick="addSelfAsPlayer()">Add me</button>`:''}
     </div>
-    <div class="hint" style="margin-top:8px">Drag rows to change seeding; seed 1 is the top seed.${!currentUser?' <button class="link-btn" onclick="goAuth()">Sign in</button> to link your own entry.':''}</div>
+    ${anyLevel?`<div class="hint" style="margin-top:8px"><b>Levels:</b> ${esc(levelMix(t.players,curEvent))}</div>`:''}
+    <div class="hint" style="margin-top:8px">Drag rows to change seeding; seed 1 is the top seed. ${anyLevel?'<b>Seed by level</b> puts the strongest first and keeps the order within each level.':'Set each entry\'s level to seed by level.'}${!currentUser?' <button class="link-btn" onclick="goAuth()">Sign in</button> to link your own entry.':''}</div>
   </div>` : '';
 
   const request = canRequest && !meAlreadyIn ? `<div class="panel-f spread"><span class="muted">Want to play? The organizer approves each request.</span><button class="btn btn-primary btn-sm" onclick="showPublicRegForm()">Request to enter</button></div>` : '';
@@ -2322,7 +2420,7 @@ function playersTab(t) {
 
   return `<div class="panel">
       <div class="panel-h"><h3>${evLabel?esc(evLabel):'Entries'}<span class="meta">${t.players.length}${maxPlayers?' of '+maxPlayers:''}</span></h3>
-        ${canEdit&&t.players.length?`<button class="btn btn-xs btn-danger" onclick="clearPlayers()">Remove all</button>`:''}</div>
+        <div class="row">${canEdit&&anyLevel&&t.players.length>1?`<button class="btn btn-xs btn-secondary" onclick="seedByLevel()">Seed by level</button>`:''}${canEdit&&t.players.length?`<button class="btn btn-xs btn-danger" onclick="clearPlayers()">Remove all</button>`:''}</div></div>
       ${table}${addForm}${request}
     </div>${waitlistPanel}${generate}`;
 }
@@ -2875,7 +2973,7 @@ async function approveReg(rid) {
       await ref.update({status:'approved_waitlist'});
       toast(name+' accepted onto the waitlist (event full)');return;
     }
-    const save=saveED({players:[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name,seed:ed.players.length+1,playerUID:r.playerUID||null}]}); curEvent=prev; await save;
+    const save=saveED({players:[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name,seed:ed.players.length+1,playerUID:r.playerUID||null,level:normLevel(r.level)}]}); curEvent=prev; await save;
     await ref.update({status:'approved'});
     toast(name+' accepted');
   }finally{ curEvent=prev; }

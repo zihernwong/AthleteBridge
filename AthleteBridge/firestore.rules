@@ -423,10 +423,19 @@ service cloud.firestore {
     // are written by the organizer who enters a score, so organizers may change only those.
     match /webPlayers/{uid} {
       function rolesValid() { return request.resource.data.get('roles', []).hasOnly(['tournamentOrganizer']); }
+      // Self-estimated levels per category, from a fixed scale
+      function levelOk(v) { return v in ['Open', 'A', 'B', 'C', 'D', 'Beginner']; }
+      function levelsValid() {
+        let lv = request.resource.data.get('levels', {});
+        return lv is map && lv.keys().hasOnly(['singles', 'doubles', 'mixed'])
+          && (!('singles' in lv) || levelOk(lv.singles))
+          && (!('doubles' in lv) || levelOk(lv.doubles))
+          && (!('mixed' in lv) || levelOk(lv.mixed));
+      }
 
       allow read: if true;
-      allow create: if signedIn() && request.auth.uid == uid && rolesValid();
-      allow update: if signedIn() && rolesValid() && (
+      allow create: if signedIn() && request.auth.uid == uid && rolesValid() && levelsValid();
+      allow update: if signedIn() && rolesValid() && levelsValid() && (
         request.auth.uid == uid
         || (isTournamentOrganizer()
             && request.resource.data.diff(resource.data).affectedKeys()
