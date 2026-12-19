@@ -1,4 +1,4 @@
-const CACHE = 'ab-tournament-v7';
+const CACHE = 'ab-tournament-v8';
 const PRECACHE = ['/tournament/', '/assets/ab.css', '/assets/ab-mark.png'];
 
 self.addEventListener('install', e => {
