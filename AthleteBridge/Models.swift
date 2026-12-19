@@ -627,6 +627,23 @@ struct SignupEvent: Identifiable, Hashable {
         if let url = shareURL { lines.append(url.absoluteString) }
         return lines.joined(separator: "\n")
     }
+
+    /// Post text for Facebook: the caption without the link, which Facebook attaches as a preview card
+    /// (the sign-up page's preview shows the event's name, date, place and spots left).
+    var facebookPostText: String {
+        guard let url = shareURL?.absoluteString else { return shareCaption }
+        return shareCaption.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { $0 != url }.joined(separator: "\n")
+    }
+
+    /// Facebook's share dialog with the sign-up link attached (timeline, a page or a group).
+    var facebookShareURL: URL? {
+        var unreserved = CharacterSet.alphanumerics
+        unreserved.insert(charactersIn: "-._~")
+        guard let link = shareURL?.absoluteString,
+              let encoded = link.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        return URL(string: "https://www.facebook.com/sharer/sharer.php?u=\(encoded)")
+    }
 }
 
 private extension String {

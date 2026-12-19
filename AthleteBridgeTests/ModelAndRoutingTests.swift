@@ -67,6 +67,14 @@ final class SignupEventPaymentTests: XCTestCase {
         XCTAssertTrue(caption.contains("https://athletesbridge.com/signup/?event=e1"))
         XCTAssertFalse(caption.contains("Sign-ups open"), "already open, so no opening line")
     }
+
+    func testFacebookSharingLeavesTheLinkToThePreviewCard() {
+        let e = event(link: nil, fee: 8)
+        XCTAssertFalse(e.facebookPostText.contains("https://"), "Facebook attaches the link itself")
+        XCTAssertTrue(e.facebookPostText.contains("$8.00 per player"))
+        XCTAssertEqual(e.facebookShareURL?.absoluteString,
+                       "https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fathletesbridge.com%2Fsignup%2F%3Fevent%3De1")
+    }
 }
 
 // MARK: - Signup event opening time, capacity, waitlist

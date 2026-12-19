@@ -109,7 +109,18 @@ struct SignupEventDetailView: View {
 
             // Share kit: a ready-made post caption, the link, and a QR code for flyers/slides
             if let url = ev.shareURL {
-                Section(header: Text("Share")) {
+                Section(header: Text("Share"),
+                        footer: Text("Facebook shows the event's name, date and spots left in the link preview. It doesn't let apps fill in your post, so Share on Facebook copies the post text for you to paste.")) {
+                    // Facebook won't prefill a post: copy the text, then open its share dialog with the link
+                    if let fb = ev.facebookShareURL {
+                        Button {
+                            UIPasteboard.general.string = ev.facebookPostText
+                            firestore.showToast("Post text copied — paste it into your Facebook post")
+                            UIApplication.shared.open(fb)
+                        } label: {
+                            Label("Share on Facebook", systemImage: "f.square")
+                        }
+                    }
                     ShareLink(item: url, message: Text(ev.shareCaption)) {
                         Label("Share Post", systemImage: "square.and.arrow.up")
                     }
