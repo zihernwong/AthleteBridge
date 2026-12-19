@@ -5,6 +5,9 @@
   "firestore": {
     "rules": "AthleteBridge/firestore.rules"
   },
+  "storage": {
+    "rules": "AthleteBridge/storage.rules"
+  },
   "hosting": [
     {
       "site": "athletebridge-63176",

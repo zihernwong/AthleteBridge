@@ -15,12 +15,28 @@
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-functions-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <link rel="stylesheet" href="/assets/ab.css"/>
   <style>
     /* Tournament Manager: page-specific styles on top of /assets/ab.css */
     .main{min-height:calc(100vh - 57px)}
     .tight>*+*{margin-top:8px}
+    .t-thumb{flex:none;border-radius:var(--r);object-fit:cover;background:#fff}
+    .band .t-thumb{border:2px solid #fff}
+    .cover{background:var(--line-2);border-radius:var(--r);overflow:hidden;line-height:0}
+    .cover img{width:100%;height:auto;max-height:420px;object-fit:cover}
+    .pic-panel .cover{border-radius:var(--r) var(--r) 0 0}
+    .drop{display:flex;align-items:center;gap:14px;padding:22px;border:1.5px dashed #c3ccd5;border-radius:var(--r);margin:0;cursor:pointer;font-size:14px;line-height:1.5;color:var(--ink-2)}
+    .pic-panel .drop{border:0;border-radius:0}
+    .pic-panel .drop:not(.drop-sm){border:1.5px dashed #c3ccd5;border-radius:var(--r);margin:0}
+    .drop .i{width:28px;height:28px;color:var(--navy);flex:none}
+    .drop:hover,.drop.over{background:var(--navy-50)}
+    .drop.over{border-color:var(--navy)}
+    .drop-sm{padding:12px 18px;border-top:1px solid var(--line-2)!important}
+    .drop-sm .i{width:20px;height:20px}
+    .drop.busy{pointer-events:none;color:var(--muted)}
+    .drop .spinner{width:20px;height:20px;margin:0}
     .pay-fields{display:flex;flex-direction:column;gap:8px}
     .pay-row{display:grid;grid-template-columns:20px 80px 1fr;align-items:center;gap:8px;font-size:14px}
     .pay-row input[type=radio]{accent-color:var(--navy);width:16px;height:16px;margin:0}
@@ -408,6 +424,7 @@ const ICONS={
   inbox:'<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6l2-8z"/>',
   court:'<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 12h18M12 4v16M7 4v16M17 4v16"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  image:'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5.5-5.5L5 20"/>',
   shuttle:'<path d="M12 15 6 4.5c2-1 4-1.5 6-1.5s4 .5 6 1.5L12 15z"/><path d="M9 4l3 11 3-11"/><circle cx="12" cy="18" r="3"/>'
 };
 function ic(name,cls){return `<svg class="i ${cls||''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]||''}</svg>`;}
@@ -515,6 +532,7 @@ function overviewTab(t){
   const goEv=ev=>ev?`setEvent('${ev}');switchTab('bracket')`:`switchTab('bracket')`;
   return `<div class="cols">
     <div class="stack">
+      ${picturePanel(t)}
       <div class="figures">
         <div class="figure"><b>${evs[0]?evs.length:1}</b><span>Event${evs.length!==1?'s':''}</span></div>
         <div class="figure"><b>${entries}</b><span>Entries</span></div>
@@ -902,6 +920,95 @@ function registerTab(t){
     </div>`;
 }
 
+// ═══════════════════════════════════════════════════════════
+//  TOURNAMENT PICTURE (compressed in the browser, then stored)
+// ═══════════════════════════════════════════════════════════
+const COVER_MAX = 1600, THUMB = 240;
+// Decode any picture the browser can read, upright (phones store rotation in EXIF).
+async function decodeImage(file){
+  try{ return await createImageBitmap(file,{imageOrientation:'from-image'}); }
+  catch(e){
+    return await new Promise((ok,bad)=>{ const u=URL.createObjectURL(file), im=new Image();
+      im.onload=()=>{ ok(im); setTimeout(()=>URL.revokeObjectURL(u),0); }; im.onerror=()=>bad(new Error('unreadable')); im.src=u; });
+  }
+}
+// Draw (optionally center-cropped to a square) into a canvas no larger than max, then encode.
+// WebP where the browser can encode it (much smaller), JPEG otherwise (older Safari).
+async function encodeImage(img, max, square){
+  const iw=img.width, ih=img.height;
+  let sx=0, sy=0, sw=iw, sh=ih;
+  if(square){ const s=Math.min(iw,ih); sx=(iw-s)/2; sy=(ih-s)/2; sw=sh=s; }
+  const scale=Math.min(1, max/Math.max(sw,sh));
+  const w=Math.max(1,Math.round(sw*scale)), h=Math.max(1,Math.round(sh*scale));
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,w,h); // transparent PNGs get a white background
+  g.imageSmoothingQuality='high'; g.drawImage(img,sx,sy,sw,sh,0,0,w,h);
+  const blob=t=>new Promise(r=>c.toBlob(r,t,t==='image/webp'?0.8:0.85));
+  let b=await blob('image/webp');
+  if(!b||b.type!=='image/webp') b=await blob('image/jpeg');
+  return {blob:b, w, h, ext:b.type==='image/webp'?'webp':'jpg'};
+}
+let picBusy=false;
+async function uploadTournamentPicture(file){
+  const t=localT;
+  if(!t||!canManage(t)||picBusy)return;
+  if(isLocked(t)){toast(LOCKED_MSG);return;}
+  if(!file||!/^image\//.test(file.type||'')&&!/\.(heic|heif)$/i.test(file.name||'')){toast('That isn\'t a picture');return;}
+  if(file.size>40*1024*1024){toast('That picture is over 40 MB');return;}
+  picBusy=true; renderTournament(); toast('Uploading picture…');
+  try{
+    let img;
+    try{ img=await decodeImage(file); }catch(e){ throw new Error('This browser can\'t read that picture. Try a JPEG or PNG (iPhone HEIC photos open in Safari).'); }
+    const cover=await encodeImage(img,COVER_MAX,false), thumb=await encodeImage(img,THUMB,true);
+    const root=firebase.storage().ref(`webTournaments/${t.id}`);
+    const meta=ext=>({contentType:ext==='webp'?'image/webp':'image/jpeg',cacheControl:'public,max-age=31536000'});
+    const cRef=root.child('cover.'+cover.ext), tRef=root.child('thumb.'+thumb.ext);
+    await Promise.all([cRef.put(cover.blob,meta(cover.ext)), tRef.put(thumb.blob,meta(thumb.ext))]);
+    const [url,thumbUrl]=await Promise.all([cRef.getDownloadURL(),tRef.getDownloadURL()]);
+    // Remove the other format's files left by an earlier upload from a different browser
+    const old=t.image||{};
+    for(const [o,n] of [[old.path,cRef.fullPath],[old.thumbPath,tRef.fullPath]]) if(o&&o!==n) firebase.storage().ref(o).delete().catch(()=>{});
+    const v=Date.now();
+    await docRef(t.id).update({image:{url:url+'&v='+v,thumb:thumbUrl+'&v='+v,path:cRef.fullPath,thumbPath:tRef.fullPath,w:cover.w,h:cover.h,bytes:cover.blob.size,updatedAt:v}});
+    toast(`Picture saved (${Math.max(1,Math.round(cover.blob.size/1024))} KB, from ${(file.size/1048576).toFixed(1)} MB)`);
+  }catch(e){ toast(e.message&&!/^Firebase/.test(e.message)?e.message:'The picture could not be saved. Try again.'); console.warn('picture',e); }
+  finally{ picBusy=false; if(page==='tournament')renderTournament(); }
+}
+async function removeTournamentPicture(){
+  const t=localT; if(!t||!t.image||!canManage(t))return;
+  if(isLocked(t)){toast(LOCKED_MSG);return;}
+  try{
+    await docRef(t.id).update({image:null});
+    for(const p of [t.image.path,t.image.thumbPath]) if(p) firebase.storage().ref(p).delete().catch(()=>{});
+    toast('Picture removed');
+  }catch(e){ saveErr(e); }
+}
+function picturePanel(t){
+  const im=t.image, edit=canManage(t)&&!isLocked(t);
+  if(!im&&!edit)return '';
+  if(!edit)return `<div class="cover"><img src="${esc(im.url)}" alt="${esc(t.name)}" width="${im.w||1600}" height="${im.h||900}"/></div>`;
+  return `<div class="panel pic-panel">
+    ${im?`<div class="cover"><img src="${esc(im.url)}" alt="${esc(t.name)}" width="${im.w||1600}" height="${im.h||900}"/></div>`:''}
+    <label class="drop ${im?'drop-sm':''} ${picBusy?'busy':''}" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')"
+      ondrop="event.preventDefault();this.classList.remove('over');uploadTournamentPicture(event.dataTransfer.files[0])">
+      <input type="file" accept="image/*" hidden onchange="uploadTournamentPicture(this.files[0]);this.value=''"/>
+      ${picBusy?`<span class="spinner"></span><span>Compressing and uploading…</span>`
+        :`${ic('image')}<span><b>${im?'Replace the picture':'Add a tournament picture'}</b><br><span class="muted">Choose a file, drop it here, or paste with ${/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl'}+V</span></span>`}
+    </label>
+    ${im?`<div class="panel-f spread"><span class="muted" style="font-size:13px">${im.w}×${im.h} · ${Math.round((im.bytes||0)/1024)} KB</span><button class="btn btn-xs btn-ghost" onclick="removeTournamentPicture()">${ic('trash','i-sm')}Remove</button></div>`:''}
+  </div>`;
+}
+// Paste a picture anywhere on the tournament page (organizers), unless typing in a field.
+document.addEventListener('paste',e=>{
+  if(page!=='tournament'||!localT||!canManage(localT))return;
+  const el=document.activeElement;
+  if(el&&(/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)||el.isContentEditable)&&el.type!=='file')return;
+  const item=[...(e.clipboardData?.items||[])].find(i=>i.kind==='file'&&/^image\//.test(i.type));
+  if(!item)return;
+  e.preventDefault();
+  uploadTournamentPicture(item.getAsFile());
+});
+
 let listQuery='';
 function renderListKeepFocus(){
   const el=document.getElementById('tSearch');const pos=el?el.selectionStart:null;
@@ -938,6 +1045,10 @@ const EVENT_GROUPS = [
 // ═══════════════════════════════════════════════════════════
 //  SPORT ICONS
 // ═══════════════════════════════════════════════════════════
+function tLogo(t,sz){
+  if(t.image&&t.image.thumb)return `<img class="t-thumb" src="${esc(t.image.thumb)}" alt="" width="${sz}" height="${sz}" loading="lazy"/>`;
+  return sportIconHtml(t.sport,sz);
+}
 function sportIconHtml(sport,sz){
   sz=sz||40;
   const label=(sport||'').trim();
@@ -1742,7 +1853,7 @@ function renderList() {
     const evCount = (t.events||[]).length;
     const entries = (t.events||[]).reduce((n,ev)=>n+((t.eventData?.[ev]?.players)||[]).length,0) || (t.players||[]).length;
     return `<li class="t-row" onclick="goTournament('${t.id}')">
-      ${sportIconHtml(t.sport,44)}
+      ${tLogo(t,44)}
       <div class="t-row-main">
         <a class="t-row-name" href="?id=${t.id}" onclick="event.preventDefault()">${esc(t.name)}</a>
         <div class="t-row-meta">
@@ -1975,7 +2086,7 @@ function renderTournament() {
     <div class="band has-tabs"><div class="band-in">
       <button class="crumb link-btn" onclick="goList()">${ic('back','i-sm')}Tournaments</button>
       <div class="t-head">
-        ${sportIconHtml(t.sport,56)}
+        ${tLogo(t,56)}
         <div class="t-head-main">
           <h1>${esc(t.name)}</h1>
           <div class="sub">

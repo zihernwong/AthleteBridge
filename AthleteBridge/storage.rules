@@ -1,0 +1,78 @@
+rules_version = '2';
+
+// Storage for the AthletesBridge apps (iOS, Android) and athletesbridge.com.
+// Every folder in use is listed; anything else is closed. Images only, with size limits.
+// Files shown through download URLs (the token in the URL) load for anyone holding the URL;
+// these rules decide who may list, fetch a URL for, upload, replace or delete files.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isImage(maxMB) {
+      return request.resource.size < maxMB * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+    function fsDoc(path) { return firestore.get(/databases/(default)/documents/$(path)); }
+    function fsExists(path) { return firestore.exists(/databases/(default)/documents/$(path)); }
+
+    // Profile photos: "<uid>.jpg". iOS uses profileImages/, Android profile_images/ and profile_photos/.
+    match /profileImages/{file} {
+      allow read: if signedIn();
+      allow write: if signedIn() && file == me() + '.jpg' && (request.resource == null || isImage(10));
+    }
+    match /profile_images/{file} {
+      allow read: if signedIn();
+      allow write: if signedIn() && file == me() + '.jpg' && (request.resource == null || isImage(10));
+    }
+    match /profile_photos/{file} {
+      allow read: if signedIn();
+      allow write: if signedIn() && file == me() + '.jpg' && (request.resource == null || isImage(10));
+    }
+
+    // Chat photos: chat ids are "<uid>_<uid>", so membership is checked from the id.
+    match /chat_images/{chatId}/{file} {
+      allow read: if signedIn() && chatId.split('_').hasAny([me()]);
+      // New photos only: an existing photo is never replaced
+      allow create: if signedIn() && chatId.split('_').hasAny([me()]) && resource == null && isImage(10);
+      allow delete: if signedIn() && chatId.split('_').hasAny([me()]);
+    }
+
+    // Club pictures: "<placeId>.jpg", changed by the club's admins (same test as the Firestore rules),
+    // or by someone with the app's Club Admin role, who may claim a club there.
+    match /clubImages/{file} {
+      function placeId() { return file.split('\\.')[0]; }
+      function isClubAdmin() {
+        let place = fsDoc('placesToPlay/' + placeId()).data;
+        return me() in place.get('admins', {})
+          || (place.get('admins', {}).size() == 0
+              && (place.get('contactUid', '') == me() || place.get('createdBy', '') == me()));
+      }
+      function hasClubAdminRole() {
+        return fsExists('userType/' + me())
+          && 'PlacesToPlayContact' in fsDoc('userType/' + me()).data.get('additionalTypes', []);
+      }
+      allow read: if signedIn();
+      allow write: if signedIn() && fsExists('placesToPlay/' + placeId())
+        && (isClubAdmin() || hasClubAdminRole())
+        && (request.resource == null || isImage(10));
+    }
+
+    // Tournament pictures (athletesbridge.com): public, changed by the tournament's organizers.
+    // The site uploads already-compressed images, so the limit is small.
+    match /webTournaments/{tournamentId}/{file} {
+      function managesTournament() {
+        let t = fsDoc('webTournaments/' + tournamentId).data;
+        return t.get('createdBy', '') == me() || me() in t.get('organizerUIDs', []);
+      }
+      allow read: if true;
+      allow write: if signedIn() && fsExists('webTournaments/' + tournamentId) && managesTournament()
+        && file in ['cover.webp', 'cover.jpg', 'thumb.webp', 'thumb.jpg']
+        && (request.resource == null || isImage(2));
+    }
+
+    // Images for Firebase In-App Messaging campaigns, uploaded from the console.
+    match /FIAMImages/{file} {
+      allow read: if true;
+    }
+  }
+}
