@@ -196,15 +196,26 @@ final class WebTournamentStore: ObservableObject {
             }
             var wt = WebTournament.parse(id: webId, data: data)
             var ed = wt.eventData(for: event)
-            guard let outcome = WebBracketLogic.applyScore(eventData: &ed, matchId: matchId, sets: sets) else {
-                DispatchQueue.main.async { self.isWorking = false; completion("Scores must determine a winner (2 sets)") }
+            let outcome: WebBracketLogic.ScoreOutcome
+            do {
+                guard let o = try WebBracketLogic.applyScore(eventData: &ed, matchId: matchId, sets: sets,
+                                                             courts: Self.courtContext(wt, event: event)) else {
+                    DispatchQueue.main.async { self.isWorking = false; completion("Scores must determine a winner (2 sets)") }
+                    return
+                }
+                outcome = o
+            } catch {
+                DispatchQueue.main.async { self.isWorking = false; completion(error.localizedDescription) }
                 return
             }
 
             var updates: [AnyHashable: Any] = [:]
             if let event = event, !wt.events.isEmpty {
                 wt.eventData[event] = ed
-                updates[FieldPath(["eventData", event])] = ed.firestoreValue
+                // Only what scoring changes: entries keep fields the app doesn't model (levels, partners' accounts, waitlist)
+                updates[FieldPath(["eventData", event, "bracket"])] = ed.bracket?.firestoreValue as Any? ?? NSNull()
+                updates[FieldPath(["eventData", event, "status"])] = ed.status
+                updates[FieldPath(["eventData", event, "champion"])] = ed.champion as Any? ?? NSNull()
                 updates["status"] = WebBracketLogic.overallStatus(events: wt.events, eventData: wt.eventData)
             } else {
                 updates["bracket"] = ed.bracket?.firestoreValue as Any? ?? NSNull()
@@ -228,6 +239,15 @@ final class WebTournamentStore: ObservableObject {
         }
     }
 
+    /// Courts in use by the tournament's other events, so new flight matches go only to free courts.
+    static func courtContext(_ wt: WebTournament, event: String?) -> WebBracketLogic.CourtContext {
+        var busy = Set<Int>()
+        for (ev, ed) in wt.eventData where ev != event {
+            for m in ed.bracket?.matches ?? [] where m.court != nil && m.win == nil && m.p1 != nil && m.p2 != nil { busy.insert(m.court!) }
+        }
+        return WebBracketLogic.CourtContext(count: wt.numCourts, busyElsewhere: busy)
+    }
+
     func clearScore(webId: String, event: String?, matchId: String, completion: @escaping (String?) -> Void) {
         isWorking = true
         db.collection("webTournaments").document(webId).getDocument { [weak self] snap, err in
@@ -238,12 +258,21 @@ final class WebTournamentStore: ObservableObject {
             }
             var wt = WebTournament.parse(id: webId, data: data)
             var ed = wt.eventData(for: event)
-            let outcome = WebBracketLogic.clearScore(eventData: &ed, matchId: matchId)
+            let outcome: WebBracketLogic.ClearOutcome?
+            do {
+                outcome = try WebBracketLogic.clearScore(eventData: &ed, matchId: matchId)
+            } catch {
+                DispatchQueue.main.async { self.isWorking = false; completion(error.localizedDescription) }
+                return
+            }
 
             var updates: [AnyHashable: Any] = [:]
             if let event = event, !wt.events.isEmpty {
                 wt.eventData[event] = ed
-                updates[FieldPath(["eventData", event])] = ed.firestoreValue
+                // Only what scoring changes: entries keep fields the app doesn't model (levels, partners' accounts, waitlist)
+                updates[FieldPath(["eventData", event, "bracket"])] = ed.bracket?.firestoreValue as Any? ?? NSNull()
+                updates[FieldPath(["eventData", event, "status"])] = ed.status
+                updates[FieldPath(["eventData", event, "champion"])] = ed.champion as Any? ?? NSNull()
                 updates["status"] = WebBracketLogic.overallStatus(events: wt.events, eventData: wt.eventData)
             } else {
                 updates["bracket"] = ed.bracket?.firestoreValue as Any? ?? NSNull()

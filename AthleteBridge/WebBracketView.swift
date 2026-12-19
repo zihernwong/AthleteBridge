@@ -57,6 +57,8 @@ struct WebBracketView: View {
                     if bracket.fmt == "RR" {
                         rrStandings(ed: ed, bracket: bracket)
                         rrMatchList(ed: ed, bracket: bracket)
+                    } else if WebBracketLogic.isFlights(bracket.fmt) {
+                        flightSections(ed: ed, bracket: bracket)
                     } else {
                         bracketColumns(ed: ed, bracket: bracket)
                     }
@@ -138,8 +140,11 @@ struct WebBracketView: View {
     // MARK: - Elimination brackets
 
     private func bracketColumns(ed: WebEventData, bracket: WebBracket) -> some View {
-        let columns = Self.columns(for: bracket)
-        return ScrollView(.horizontal, showsIndicators: true) {
+        columnsView(Self.columns(for: bracket), ed: ed, bracket: bracket)
+    }
+
+    private func columnsView(_ columns: [BracketColumn], ed: WebEventData, bracket: WebBracket) -> some View {
+        ScrollView(.horizontal, showsIndicators: true) {
             HStack(alignment: .top, spacing: 16) {
                 ForEach(columns, id: \.title) { column in
                     VStack(alignment: .leading, spacing: 10) {
@@ -156,6 +161,61 @@ struct WebBracketView: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: - Drop flights
+
+    static func flightNote(_ letter: String, fmt: String) -> String {
+        switch letter {
+        case "A":
+            return fmt == "AB"
+                ? "Everyone starts here. Lose your first match and you drop to B. Byes don't count as a win."
+                : "Everyone starts here. Lose your first match and you drop to \(fmt == "ABCD" ? "C/D" : "C"); win it and lose your second and you drop to B. Byes don't count as a win."
+        case "B":
+            return fmt == "AB" ? "Players who lose their first match in A." : "Players who win their first match in A and lose their second."
+        case "C":
+            return fmt == "ABCD" ? "Players who lose their first match in A. Lose your first match here and you drop to D." : "Players who lose their first match in A."
+        default:
+            return "Players who lose their first match in C."
+        }
+    }
+
+    /// Columns for one flight, named by round ("Final", "Semifinals" …).
+    static func flightColumns(_ matches: [WebMatch]) -> [BracketColumn] {
+        let rounds = Set(matches.map { $0.round }).sorted()
+        let last = rounds.last ?? 1
+        return rounds.map { r in
+            let title = r == last ? "Final" : r == last - 1 ? "Semifinals" : r == last - 2 ? "Quarterfinals" : "Round \(r)"
+            return BracketColumn(title: title, matches: matches.filter { $0.round == r }.sorted { $0.pos < $1.pos })
+        }
+    }
+
+    private func flightSections(ed: WebEventData, bracket: WebBracket) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            ForEach(WebBracketLogic.flightLetters(bracket.fmt), id: \.self) { letter in
+                let sm = WebBracketLogic.flightMatches(bracket.matches, letter)
+                let walkover = sm.count == 1 && sm[0].bye
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(letter) flight").font(.headline)
+                        Spacer()
+                        if !walkover, let w = WebBracketLogic.flightWinner(bracket.matches, letter), let name = ed.playerName(w) {
+                            Label(name, systemImage: "trophy.fill").font(.subheadline).foregroundColor(Color("LogoBlue"))
+                        }
+                    }
+                    Text(Self.flightNote(letter, fmt: bracket.fmt)).font(.caption).foregroundColor(.secondary)
+                    if sm.isEmpty {
+                        Text("Made automatically once everyone who drops into this flight is known.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    } else if walkover {
+                        Text(sm[0].p1.flatMap { ed.playerName($0) }.map { "Only \($0) dropped into this flight." } ?? "Nobody dropped into this flight.")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    } else {
+                        columnsView(Self.flightColumns(sm), ed: ed, bracket: bracket)
+                    }
+                }
+            }
         }
     }
 

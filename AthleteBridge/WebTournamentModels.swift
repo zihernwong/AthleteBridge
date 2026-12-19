@@ -128,7 +128,7 @@ struct WebPlayerEntry: Identifiable, Hashable {
 struct WebBracket: Hashable {
     var matches: [WebMatch]
     var rounds: Int
-    var fmt: String   // "SE" | "DE" | "RR"
+    var fmt: String   // "SE" | "DE" | "RR" | drop flights "AB" | "ABC" | "ABCD"
 
     static func parse(_ raw: Any?) -> WebBracket? {
         guard let d = raw as? [String: Any] else { return nil }
@@ -286,6 +286,11 @@ enum WebBracketLogic {
     }
 
     static func roundLabel(match: WebMatch, bracket: WebBracket) -> String {
+        if isFlights(bracket.fmt) {
+            let r = bracket.matches.filter { $0.bracket == match.bracket }.map { $0.round }.max() ?? match.round
+            let name = match.round == r ? "Final" : match.round == r - 1 ? "Semifinals" : match.round == r - 2 ? "Quarterfinals" : "Round \(match.round)"
+            return "\(match.bracket == "W" ? "A" : match.bracket) flight · \(name)"
+        }
         switch bracket.fmt {
         case "SE":
             if match.round == bracket.rounds { return "Final" }
@@ -357,7 +362,8 @@ enum WebBracketLogic {
 
     /// Mirror of the web's saveScore mutation. Returns nil if the sets don't
     /// determine a 2-set winner.
-    static func applyScore(eventData: inout WebEventData, matchId: String, sets: [WebSetScore]) -> ScoreOutcome? {
+    static func applyScore(eventData: inout WebEventData, matchId: String, sets: [WebSetScore],
+                           courts: CourtContext = .none) throws -> ScoreOutcome? {
         guard var bracket = eventData.bracket,
               let mi = bracket.matches.firstIndex(where: { $0.id == matchId }) else { return nil }
         let m = bracket.matches[mi]
@@ -380,13 +386,18 @@ enum WebBracketLogic {
             }
         }
         bracket.matches = ms
-        eventData.bracket = bracket
-        // A changed result can reopen a finished event; checkDone re-crowns the champion if it's still complete
-        if eventData.status == "complete" {
-            eventData.status = "active"
-            eventData.champion = nil
+        var updated = eventData
+        updated.bracket = bracket
+        if isFlights(bracket.fmt), try syncFlights(&updated) {
+            fillIdleCourts(&updated.bracket!.matches, courts: courts)
         }
-        checkDone(&eventData)
+        // A changed result can reopen a finished event; checkDone re-crowns the champion if it's still complete
+        if updated.status == "complete" {
+            updated.status = "active"
+            updated.champion = nil
+        }
+        checkDone(&updated)
+        eventData = updated
         return ScoreOutcome(winnerEntryId: winner, loserEntryId: loser, oldWin: oldWin, oldSets: oldSets, p1: m.p1, p2: m.p2)
     }
 
@@ -398,7 +409,7 @@ enum WebBracketLogic {
     }
 
     /// Mirror of the web's clearScore mutation.
-    static func clearScore(eventData: inout WebEventData, matchId: String) -> ClearOutcome? {
+    static func clearScore(eventData: inout WebEventData, matchId: String) throws -> ClearOutcome? {
         guard var bracket = eventData.bracket,
               let mi = bracket.matches.firstIndex(where: { $0.id == matchId }) else { return nil }
         let m = bracket.matches[mi]
@@ -414,15 +425,19 @@ enum WebBracketLogic {
             }
         }
         bracket.matches = ms
-        eventData.bracket = bracket
-        eventData.status = "active"
-        eventData.champion = nil
+        var updated = eventData
+        updated.bracket = bracket
+        if isFlights(bracket.fmt) { _ = try syncFlights(&updated) }
+        updated.status = "active"
+        updated.champion = nil
+        eventData = updated
         return outcome
     }
 
     /// If every real match has a result, mark the event complete and crown a champion.
     static func checkDone(_ eventData: inout WebEventData) {
         guard let bracket = eventData.bracket else { return }
+        if isFlights(bracket.fmt) { flightsCheckDone(&eventData); return }
         let real = bracket.matches.filter { !$0.bye && $0.p1 != nil && $0.p2 != nil }
         guard !real.isEmpty, real.allSatisfy({ $0.win != nil }) else { return }
         eventData.status = "complete"
@@ -497,4 +512,223 @@ private func intOrNil(_ v: Any?) -> Int? {
     if let n = v as? NSNumber { return n.intValue }
     if let s = v as? String { return Int(s) }
     return nil
+}
+
+// MARK: - Drop flights (A/B, A/B/C, A/B/C/D)
+// Port of the "DROP FLIGHTS" block in public/tournament/index.html; keep the two in step.
+// Everyone starts in A (the main draw, bracket "W"). Byes don't count as a win.
+// AB: lose your first match in A → B. ABC: lose your first match in A → C; win it and lose your
+// second → B. ABCD: as ABC, and lose your first match in C → D. Every flight is single elimination.
+// All flight data lives in the matches, so the website and the app can both continue a draw.
+extension WebBracketLogic {
+
+    struct FlightRefusal: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// The tournament's court count and the courts busy in its other events, for placing new matches.
+    struct CourtContext {
+        var count: Int
+        var busyElsewhere: Set<Int>
+        static let none = CourtContext(count: 0, busyElsewhere: [])
+    }
+
+    private struct DropRule { let source: String; let first: String?; let second: String? }
+    private static let flightRules: [String: [DropRule]] = [
+        "AB": [DropRule(source: "W", first: "B", second: nil)],
+        "ABC": [DropRule(source: "W", first: "C", second: "B")],
+        "ABCD": [DropRule(source: "W", first: "C", second: "B"), DropRule(source: "C", first: "D", second: nil)],
+    ]
+
+    static func isFlights(_ fmt: String?) -> Bool { fmt.map { flightRules[$0] != nil } ?? false }
+    static func flightKey(_ letter: String) -> String { letter == "A" ? "W" : letter }
+    static func flightMatches(_ ms: [WebMatch], _ letter: String) -> [WebMatch] {
+        ms.filter { $0.bracket == flightKey(letter) }
+    }
+    static func flightLetters(_ fmt: String) -> [String] { fmt.map { String($0) } }
+
+    /// Everyone placed in a draw's first round, byes included.
+    static func drawEntrants(_ sm: [WebMatch]) -> [String] {
+        sm.filter { $0.round == 1 }.flatMap { [$0.p1, $0.p2].compactMap { $0 } }
+    }
+
+    /// Who drops out of draw `source`, and whether everyone's drop is known yet.
+    private static func drops(_ ms: [WebMatch], _ rule: DropRule) -> (ids: [String: [String]], firstKnown: Bool, secondKnown: Bool) {
+        let sm = ms.filter { $0.bracket == rule.source }
+        let real = sm.filter { $0.p1 != nil && $0.p2 != nil && !$0.bye }
+        let complete = !sm.isEmpty && real.allSatisfy { $0.win != nil }
+        var ids: [String: [String]] = [:]
+        var firstKnown = true, secondKnown = true
+        for pid in drawEntrants(sm) {
+            let played = real.filter { $0.p1 == pid || $0.p2 == pid }.sorted { $0.round < $1.round }
+            var wins = 0, lostIn = 0
+            for m in played {
+                guard let w = m.win else { break }
+                if w == pid { wins += 1 } else { lostIn = wins + 1; break }
+            }
+            if let x = rule.first {
+                if lostIn == 1 { ids[x, default: []].append(pid) }
+                else if !(lostIn > 0 || wins >= 1 || complete) { firstKnown = false }
+            }
+            if let x = rule.second {
+                if lostIn == 2 { ids[x, default: []].append(pid) }
+                else if !(lostIn > 0 || wins >= 2 || complete) { secondKnown = false }
+            }
+        }
+        return (ids, firstKnown, secondKnown)
+    }
+
+    /// For each drop flight: the players who drop into it, or nil while that isn't known yet.
+    private static func flightPlan(_ ms: [WebMatch], fmt: String) -> [String: [String]?] {
+        var plan: [String: [String]?] = [:]
+        for rule in flightRules[fmt] ?? [] {
+            let targets = [rule.first, rule.second].compactMap { $0 }
+            guard ms.contains(where: { $0.bracket == rule.source }) else {
+                for x in targets { plan[x] = .some(nil) }
+                continue
+            }
+            let d = drops(ms, rule)
+            if let x = rule.first { plan[x] = .some(d.firstKnown ? (d.ids[x] ?? []) : nil) }
+            if let x = rule.second { plan[x] = .some(d.secondKnown ? (d.ids[x] ?? []) : nil) }
+        }
+        return plan
+    }
+
+    /// Bracket position → seed index: 1 v n, 2 v n-1 …, so the top seeds get any byes.
+    static func bracketOrder(_ n: Int) -> [Int] {
+        if n <= 2 { return Array(0..<n) }
+        let prev = bracketOrder(n / 2)
+        var r = [Int](repeating: 0, count: n)
+        for (i, s) in prev.enumerated() { r[i * 2] = s; r[i * 2 + 1] = n - 1 - s }
+        return r
+    }
+
+    private static func emptyMatch(_ id: String, round: Int, pos: Int, bracket: String) -> WebMatch {
+        WebMatch(id: id, round: round, pos: pos, p1: nil, p2: nil, sets: [.empty, .empty, .empty], win: nil, bye: false,
+                 next: nil, slot: nil, loseNext: nil, loseSlot: nil, bracket: bracket, court: nil, scheduledTime: nil)
+    }
+
+    /// Single-elimination draw in seed order (port of the web's genSingle); needs at least two players.
+    static func genSingle(_ players: [WebPlayerEntry], bracket: String = "W", idPrefix: String = "") -> [WebMatch] {
+        var n = 1
+        while n < players.count { n *= 2 }
+        let rounds = n.trailingZeroBitCount
+        var all: [WebMatch] = []
+        var mid = 1
+        for r in 1...max(rounds, 1) {
+            for pos in 0..<max(n >> r, 1) {
+                all.append(emptyMatch("\(idPrefix)m\(mid)", round: r, pos: pos, bracket: bracket)); mid += 1
+            }
+        }
+        var slots = [String?](repeating: nil, count: n)
+        for (pos, seedIdx) in bracketOrder(n).enumerated() where seedIdx < players.count { slots[pos] = players[seedIdx].id }
+        for i in all.indices where all[i].round == 1 {
+            let k = all[i].pos
+            all[i].p1 = slots[k * 2]
+            all[i].p2 = slots[k * 2 + 1]
+            all[i].bye = all[i].p1 == nil || all[i].p2 == nil
+        }
+        if rounds > 1 {
+            for r in 1..<rounds {
+                let cur = all.indices.filter { all[$0].round == r }.sorted { all[$0].pos < all[$1].pos }
+                let nxt = all.indices.filter { all[$0].round == r + 1 }.sorted { all[$0].pos < all[$1].pos }
+                for (i, ci) in cur.enumerated() {
+                    let ni = nxt[i / 2]
+                    all[ci].next = all[ni].id
+                    all[ci].slot = i % 2 == 0 ? "p1" : "p2"
+                    if all[ci].bye {
+                        let w = all[ci].p1 ?? all[ci].p2
+                        all[ci].win = w
+                        if i % 2 == 0 { all[ni].p1 = w } else { all[ni].p2 = w }
+                    }
+                }
+                // A bye only when the empty slot's feeder match has nobody in it, not when it is still to be played
+                for ni in nxt {
+                    let empty = [("p1", all[ni].p1), ("p2", all[ni].p2)].filter { $0.1 == nil }.map { $0.0 }
+                    guard empty.count == 1 else { continue }
+                    if let f = cur.first(where: { all[$0].next == all[ni].id && all[$0].slot == empty[0] }),
+                       all[f].bye, all[f].win == nil {
+                        all[ni].bye = true
+                        all[ni].win = all[ni].p1 ?? all[ni].p2
+                    }
+                }
+            }
+        }
+        return all
+    }
+
+    /// Flight `letter`'s draw; with fewer than two players, one walkover marker records who is in it.
+    private static func genFlight(_ letter: String, players: [WebPlayerEntry]) -> [WebMatch] {
+        let pre = letter.lowercased()
+        if players.count < 2 {
+            var m = emptyMatch("\(pre)0", round: 1, pos: 0, bracket: letter)
+            m.p1 = players.first?.id
+            m.bye = true
+            m.win = m.p1
+            return [m]
+        }
+        return genSingle(players, bracket: letter, idPrefix: pre)
+    }
+
+    /// Brings the drop flights in line with the results: makes a flight once everyone who drops into it
+    /// is known, and takes back one that hasn't started if a changed result changes who drops into it.
+    /// Returns whether anything changed; throws when a flight that has started would have to change.
+    @discardableResult
+    static func syncFlights(_ ed: inout WebEventData) throws -> Bool {
+        guard let fmt = ed.bracket?.fmt, isFlights(fmt) else { return false }
+        let order = ["B", "C", "D"].filter { fmt.contains($0) }
+        var changed = false
+        for _ in 0..<8 {
+            let ms = ed.bracket!.matches
+            let plan = flightPlan(ms, fmt: fmt)
+            var again = false
+            for x in order {
+                let want = plan[x] ?? nil
+                let sm = ms.filter { $0.bracket == x }
+                if !sm.isEmpty {
+                    if let want = want, Set(want) == Set(drawEntrants(sm)), want.count == drawEntrants(sm).count { continue }
+                    if sm.contains(where: { $0.win != nil && !$0.bye }) {
+                        throw FlightRefusal(message: "That changes who drops into the \(x) flight, which has already started. Clear the \(x) flight's results first.")
+                    }
+                    ed.bracket!.matches = ms.filter { $0.bracket != x }
+                } else if let want = want {
+                    let players = ed.players.filter { want.contains($0.id) }   // in seed order
+                    ed.bracket!.matches = ms + genFlight(x, players: players)
+                } else { continue }
+                changed = true; again = true
+                break
+            }
+            if !again { break }
+        }
+        return changed
+    }
+
+    static func flightWinner(_ ms: [WebMatch], _ letter: String) -> String? {
+        flightMatches(ms, letter).max { $0.round < $1.round }?.win
+    }
+
+    /// Complete once every flight exists and every match is played; the event's winner is the A flight's.
+    static func flightsCheckDone(_ ed: inout WebEventData) {
+        guard let b = ed.bracket else { return }
+        let made = flightLetters(b.fmt).allSatisfy { l in b.matches.contains { $0.bracket == flightKey(l) } }
+        let done = made && b.matches.filter { !$0.bye && $0.p1 != nil && $0.p2 != nil }.allSatisfy { $0.win != nil }
+        ed.status = done ? "complete" : "active"
+        ed.champion = done ? flightWinner(b.matches, "A") : nil
+    }
+
+    /// Put waiting matches on any court with nothing in play.
+    static func fillIdleCourts(_ ms: inout [WebMatch], courts: CourtContext) {
+        guard courts.count > 0 else { return }
+        var busy = courts.busyElsewhere
+        for m in ms where m.court != nil && m.win == nil && m.p1 != nil && m.p2 != nil { busy.insert(m.court!) }
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        for c in 1...courts.count where !busy.contains(c) {
+            guard let i = ms.firstIndex(where: { $0.p1 != nil && $0.p2 != nil && !$0.bye && $0.win == nil && $0.court == nil }) else { break }
+            ms[i].court = c
+            ms[i].scheduledTime = df.string(from: Date())
+            busy.insert(c)
+        }
+    }
 }

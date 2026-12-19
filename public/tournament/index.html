@@ -2544,7 +2544,8 @@ async function clearPlayers(){
 // ═══════════════════════════════════════════════════════════
 const nextPow2=n=>{let p=1;while(p<n)p*=2;return p;};
 function bracketSlots(n){if(n===2)return[0,1];const prev=bracketSlots(n/2);const r=new Array(n);prev.forEach((s,i)=>{r[i*2]=s;r[i*2+1]=n-1-s;});return r;}
-function seededSlots(players,n){const slots=new Array(n).fill(null);const order=bracketSlots(n);players.forEach((p,i)=>{if(order[i]!==undefined)slots[order[i]]=p;});return slots;}
+// bracketSlots(n)[position] is the seed index placed there (1 v n, 2 v n-1 …; top seeds get the byes)
+function seededSlots(players,n){const slots=new Array(n).fill(null);bracketSlots(n).forEach((seedIdx,pos)=>{slots[pos]=players[seedIdx]??null;});return slots;}
 function emptyMatch(id,round,pos,bracket){return{id,round,pos,p1:null,p2:null,sets:[{s1:null,s2:null},{s1:null,s2:null},{s1:null,s2:null}],win:null,bye:false,next:null,slot:null,loseNext:null,loseSlot:null,bracket};}
 
 function genSingle(players){
