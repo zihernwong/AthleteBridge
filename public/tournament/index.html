@@ -409,8 +409,11 @@ const auth = firebase.auth();
 const COL = 'webTournaments';
 const col = () => db.collection(COL);
 const docRef = id => col().doc(id);
-async function saveT(t){ await docRef(t.id).set(JSON.parse(JSON.stringify(t))); }
-async function deleteT(id){ await docRef(id).delete(); }
+function saveErr(e){ toast(e&&e.code==='permission-denied'?"Only this tournament's organizers can change it":"Couldn't save: "+(e&&e.message||e)); }
+async function saveT(t){ try{ await docRef(t.id).set(JSON.parse(JSON.stringify(t))); }catch(e){ saveErr(e); throw e; } }
+async function deleteT(id){ try{ await docRef(id).delete(); }catch(e){ saveErr(e); throw e; } }
+// Join and link requests from players: webTournaments/{id}/registrations. Only organizers (and the sender) can read them.
+const regCol = id => docRef(id).collection('registrations');
 const SCOL = 'webSeries';
 const sCol = () => db.collection(SCOL);
 const sRef = id => sCol().doc(id);
@@ -473,7 +476,7 @@ async function getOrCreateProfile(user) {
       ratings: { overall:5.0,winRate:5.0,clutch:5.0,dominance:5.0,tournament:5.0 },
       history: []
     };
-    await ref.set(profile);
+    await ref.set(profile, { merge:true });
     return profile;
   }
   return { uid: doc.id, ...doc.data() };
@@ -580,6 +583,56 @@ let allPlayers=[], unsubPlayers=null, rankEvent='all';
 let listState=''; // active filter: '' = all, 'open' = active only, or a location string
 let allSeries=[], unsubSeries=null;
 let spectatorMode=false, specAutoTimer=null;
+
+// ── Tournament Organizer role & permissions ─────────────────
+// The role lives in webPlayers/{uid}.roles; Firestore rules enforce everything checked here.
+const ORGANIZER_ROLE='tournamentOrganizer';
+let myProfile=null;
+let tRegs=[], unsubRegs=null, regsFor=null;
+function isOrganizer(){ return !!(currentUser&&myProfile&&(myProfile.roles||[]).includes(ORGANIZER_ROLE)); }
+function canManage(t){ return !!(currentUser&&t&&(t.createdBy===currentUser.uid||(t.organizerUIDs||[]).includes(currentUser.uid))); }
+function isOwnerOf(t){ return !!(currentUser&&t&&t.createdBy===currentUser.uid); }
+async function setOrganizerRole(on){
+  if(!currentUser){ goAuth(); return false; }
+  await getOrCreateProfile(currentUser);
+  const FV=firebase.firestore.FieldValue;
+  await pRef(currentUser.uid).update({ roles: on?FV.arrayUnion(ORGANIZER_ROLE):FV.arrayRemove(ORGANIZER_ROLE) });
+  myProfile=await getOrCreateProfile(currentUser);
+  profileCache[currentUser.uid]=myProfile;
+  return true;
+}
+async function becomeOrganizer(){
+  try{ await setOrganizerRole(true); toast("You're now a Tournament Organizer"); goCreate(); }
+  catch(e){ toast("Couldn't update your account: "+e.message); }
+}
+async function toggleOrganizer(on){
+  try{ await setOrganizerRole(on); toast(on?"Tournament Organizer role turned on":"Tournament Organizer role turned off"); goPlayerProfile(currentUser.uid,false); }
+  catch(e){ toast("Couldn't update your account: "+e.message); }
+}
+function organizerGate(what){
+  const signedIn=!!currentUser;
+  return `<div class="empty"><div class="ico">🏆</div><h3>For Tournament Organizers</h3>
+    <p>${signedIn?`Turn on the Tournament Organizer role for your account to ${what}.`:`Sign in or create an account to ${what}.`}</p>
+    ${signedIn?`<button class="btn btn-primary" onclick="becomeOrganizer()">Become a Tournament Organizer</button>`:`<button class="btn btn-primary" onclick="goAuth()">Sign In</button>`}</div>`;
+}
+// Organizers see the tournament's join/link requests live.
+function watchRegs(){
+  const want=localT&&canManage(localT)?localT.id:null;
+  if(want===regsFor)return;
+  if(unsubRegs){unsubRegs();unsubRegs=null;}
+  tRegs=[]; regsFor=want;
+  if(!want)return;
+  unsubRegs=regCol(want).orderBy('submittedAt').onSnapshot(snap=>{
+    tRegs=snap.docs.map(d=>({id:d.id,...d.data()}));
+    if(page==='tournament'&&!modalOpen)renderTournament();
+  },e=>console.warn('registrations',e));
+}
+function regsForEvent(){ return tRegs.filter(r=>!curEvent||r.event===curEvent); }
+// Signing in or out changes what the current page may show.
+function rerenderForAuth(){
+  if(page==='tournament'&&localT&&!modalOpen){ watchRegs(); renderTournament(); }
+  else if(page==='create') goCreate();
+}
 
 // ═══════════════════════════════════════════════════════════
 //  EVENT DATA HELPERS
@@ -773,6 +826,7 @@ function renderSeriesList() {
 }
 
 function goCreateSeries() {
+  if(!isOrganizer()){ document.getElementById('root').innerHTML=organizerGate('create a tournament series'); return; }
   document.getElementById('root').innerHTML=`
     <button class="back-btn" onclick="goSeries()">← Back</button>
     <div class="ph"><div class="ph-left"><h2>New Series</h2></div></div>
@@ -798,13 +852,17 @@ async function createSeries() {
   if(!name){toast('Series name required');return;}
   const tournaments=[...document.querySelectorAll('input[name="stourneys"]:checked')].map(c=>c.value);
   const doc=sCol().doc();
-  await doc.set({id:doc.id,name,description:document.getElementById('sDesc')?.value.trim()||'',tournaments,created:Date.now()});
+  try{
+    await doc.set({id:doc.id,name,description:document.getElementById('sDesc')?.value.trim()||'',tournaments,created:Date.now(),
+      createdBy:currentUser.uid,organizerUIDs:[currentUser.uid]});
+  }catch(e){saveErr(e);return;}
   toast('Series created!');
   goSeriesDetail(doc.id);
 }
 
 async function addTournamentToSeries(seriesId, tId) {
   const s=allSeries.find(x=>x.id===seriesId);if(!s)return;
+  if(!canManage(s)){toast("Only this series' organizers can change it");return;}
   if((s.tournaments||[]).includes(tId)){toast('Already in this series');return;}
   await sRef(seriesId).update({tournaments:[...(s.tournaments||[]),tId]});
   toast('Added to series!');
@@ -856,7 +914,7 @@ function goSeriesDetail(id, pushState=true) {
     <button class="back-btn" onclick="goSeries()">← Series</button>
     <div class="ph">
       <div class="ph-left"><h2>${esc(s.name)}</h2><p>${tids.length} tournaments · Points: 🥇 3pts · 🥈 2pts · Top 4 1pt</p></div>
-      <button class="btn btn-sm btn-danger" onclick="deleteSeries('${id}')">Delete Series</button>
+      ${isOwnerOf(s)?`<button class="btn btn-sm btn-danger" onclick="deleteSeries('${id}')">Delete Series</button>`:''}
     </div>
     <div class="card" style="margin-bottom:16px">
       <div class="card-hdr"><span class="card-title">Season Standings</span></div>
@@ -1086,6 +1144,7 @@ function renderPlayerProfilePage(p) {
             <div style="flex:1">
               <h2 style="font-size:20px;font-weight:800;color:var(--blue)">${esc(p.name||p.displayName||'Player')}</h2>
               ${isMe?`<div style="font-size:12px;color:var(--green);font-weight:700">Your Profile</div>`:''}
+              ${(p.roles||[]).includes(ORGANIZER_ROLE)?`<div style="display:inline-block;margin-top:4px;font-size:11px;font-weight:700;color:#fff;background:var(--blue);border-radius:10px;padding:2px 8px">Tournament Organizer</div>`:''}
             </div>
             <div style="text-align:center;flex-shrink:0">
               <div style="font-size:40px;font-weight:900;color:${ratingColor(ov)};line-height:1">${ov.toFixed(1)}</div>
@@ -1096,6 +1155,10 @@ function renderPlayerProfilePage(p) {
           ${renderStatBlock(s, r)}
         </div>
       </div>
+      ${isMe?(()=>{const org=(p.roles||[]).includes(ORGANIZER_ROLE);return `<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;align-items:center;gap:12px">
+        <div style="flex:1"><div style="font-weight:700">Tournament Organizer</div>
+        <div style="font-size:12px;color:var(--muted)">${org?'On: you can create and run tournaments and series.':'Off: turn it on to create and run tournaments and series.'}</div></div>
+        <button class="btn btn-sm ${org?'btn-ghost':'btn-primary'}" onclick="toggleOrganizer(${!org})">${org?'Turn Off':'Turn On'}</button></div></div>`;})():''}
       <div class="card">
         <div class="card-hdr"><span class="card-title">Tournament History</span></div>
         <div class="card-body">${histHtml}</div>
@@ -1149,6 +1212,11 @@ function showSignUp() {
     <div class="fg"><label class="lbl">Full Name</label><input class="inp" id="aName" type="text" placeholder="Jane Doe" autocomplete="name"/></div>
     <div class="fg"><label class="lbl">Email</label><input class="inp" id="aEmail" type="email" placeholder="you@example.com" autocomplete="email"/></div>
     <div class="fg"><label class="lbl">Password</label><input class="inp" id="aPass" type="password" placeholder="Min 6 characters" onkeydown="if(event.key==='Enter')doSignUp()"/></div>
+    <label style="display:flex;gap:10px;align-items:flex-start;background:#f3f4f6;border-radius:8px;padding:10px 12px;margin-bottom:14px;cursor:pointer">
+      <input type="checkbox" id="aOrg" style="accent-color:var(--green);width:16px;height:16px;margin-top:2px;flex-shrink:0"/>
+      <span style="font-size:13px"><b>Register as a Tournament Organizer</b> <span style="color:var(--muted)">(optional)</span><br>
+      <span style="color:var(--muted);font-size:12px">Create and run tournaments and series. You can turn this on or off later from your profile.</span></span>
+    </label>
     <button class="btn btn-primary btn-full" onclick="doSignUp()">Create Account</button>
     <hr class="divider"/>
     <p style="text-align:center;font-size:13px;color:var(--muted)">Have an account? <button onclick="resetAuthMode()" style="background:none;border:none;color:var(--green);font-weight:700;cursor:pointer;font-size:13px">Sign in</button></p>`;
@@ -1169,13 +1237,16 @@ async function doSignUp() {
   const name=document.getElementById('aName')?.value.trim();
   const email=document.getElementById('aEmail')?.value.trim();
   const pass=document.getElementById('aPass')?.value;
+  const wantsOrganizer=!!document.getElementById('aOrg')?.checked;
   if(!name||!email||!pass){showAuthErr('Fill in all fields');return;}
   if(pass.length<6){showAuthErr('Password must be at least 6 characters');return;}
   try {
     const cred=await auth.createUserWithEmailAndPassword(email,pass);
     await cred.user.updateProfile({displayName:name});
-    await getOrCreateProfile({...cred.user,displayName:name});
-    toast('Account created!'); goList();
+    // Spreading a Firebase User drops uid and email (they aren't own properties), so pass them explicitly.
+    await getOrCreateProfile({uid:cred.user.uid,email:cred.user.email,displayName:name});
+    if(wantsOrganizer) await setOrganizerRole(true);
+    toast(wantsOrganizer?'Account created! You can now create tournaments.':'Account created!'); goList();
   } catch(e){ showAuthErr(e.message); }
 }
 
@@ -1195,6 +1266,7 @@ async function doSignOut() {
 
 function goCreate() {
   page='create'; setNavHL('create');
+  if(!isOrganizer()){ document.getElementById('root').innerHTML=organizerGate('create and run tournaments'); return; }
   document.getElementById('root').innerHTML = renderCreate();
   // Wire up checkbox label interactivity after render
   document.querySelectorAll('.ev-cb input').forEach(cb => {
@@ -1202,6 +1274,7 @@ function goCreate() {
   });
 }
 
+let openRegFormFor = new URLSearchParams(location.search).get('register')==='1' ? new URLSearchParams(location.search).get('id') : null;
 function goTournament(id, pushState=true) {
   page='tournament'; tid=id; curTab='bracket';
   if (unsubT){ unsubT(); unsubT=null; }
@@ -1215,7 +1288,15 @@ function goTournament(id, pushState=true) {
     if (fresh.events && fresh.events.length > 0 && !fresh.events.includes(curEvent)) curEvent = fresh.events[0];
     if (!fresh.events || fresh.events.length === 0) curEvent = null;
     localT = fresh;
+    watchRegs();
     if (!modalOpen) renderTournament();
+    // The shareable registration link: ?id=…&register=1[&event=…]
+    if (openRegFormFor===id) {
+      openRegFormFor=null;
+      const ev=new URLSearchParams(location.search).get('event');
+      if (ev && fresh.events && fresh.events.includes(ev)) { curEvent=ev; renderTournament(); }
+      if (!canManage(fresh)) showPublicRegForm();
+    }
   }, () => {
     document.getElementById('root').innerHTML = `<div class="empty"><div class="ico">⚠️</div><h3>Connection Error</h3><p>Could not load tournament.</p><button class="btn btn-outline" onclick="goList()">Back</button></div>`;
   });
@@ -1416,6 +1497,7 @@ function renderCreate() {
 }
 
 async function createT() {
+  if(!isOrganizer()){ goCreate(); return; }
   const name = document.getElementById('tN').value.trim();
   if (!name){ toast('Tournament name is required'); return; }
   const checked = [...document.querySelectorAll('input[name="events"]:checked')].map(cb=>cb.value);
@@ -1444,6 +1526,8 @@ async function createT() {
     },
     events: checked,
     eventData,
+    createdBy: currentUser.uid,
+    organizerUIDs: [currentUser.uid],
     status: 'setup',
     created: Date.now()
   };
@@ -1497,7 +1581,7 @@ function renderTournament() {
   }
 
   const ed = getED(t);
-  const pendingRegs = (ed.registrations||[]).filter(r=>r.status==='pending').length;
+  const pendingRegs = canManage(t) ? regsForEvent().filter(r=>r.status==='pending').length : 0;
   const wlCount = (ed.waitlist||[]).length;
   const tabs = [
     {id:'bracket', label: tv.format==='RR'?'Matches':'Bracket'},
@@ -1533,7 +1617,7 @@ function renderTournament() {
         <button class="btn btn-sm btn-ghost" onclick="copyLink()">🔗 Share</button>
         <button class="btn btn-sm btn-ghost" onclick="goSpectator('${t.id}')">📺 Live</button>
         <button class="btn btn-sm btn-ghost" onclick="window.print()">🖨️ Print</button>
-        <button class="btn btn-sm btn-danger" onclick="confirmDelete('${t.id}')">Delete</button>
+        ${isOwnerOf(t)?`<button class="btn btn-sm btn-danger" onclick="confirmDelete('${t.id}')">Delete</button>`:''}
       </div>
     </div>
     ${prizesBar}
@@ -1550,7 +1634,9 @@ const DOUBLES_EVENTS = new Set(['mens_doubles','womens_doubles','mixed_doubles',
 function isDoublesEvent(evKey) { return evKey && DOUBLES_EVENTS.has(evKey); }
 
 function playersTab(t) {
-  const canEdit = t.status==='setup';
+  const manage = canManage(localT);
+  const canEdit = manage && t.status==='setup';
+  const canRequest = !manage && t.status==='setup';
   const evLabel = curEvent ? (EVENTS[curEvent]||curEvent) : null;
   const meAlreadyIn = currentUser && t.players.some(p=>p.playerUID===currentUser.uid||p.playerUID2===currentUser.uid);
   const maxPlayers = t.maxPlayers || 0;
@@ -1564,7 +1650,7 @@ function playersTab(t) {
         const ov = cached?.ratings?.overall;
         const ratingBadge = p.playerUID
           ? (ov!=null ? `<span class="rating-inline" style="background:${ratingColor(ov)};cursor:pointer" onclick="goPlayerProfile('${p.playerUID}')" title="View Profile">${ov.toFixed(1)}</span>` : `<span class="rating-inline" style="background:#9ca3af" title="Loading…">…</span>`)
-          : (canEdit && currentUser && !meAlreadyIn ? `<button class="btn btn-sm btn-ghost" onclick="claimPlayer('${p.id}')" title="Link your account to this entry">Link</button>` : '');
+          : ((canEdit||canRequest) && currentUser && !meAlreadyIn ? `<button class="btn btn-sm btn-ghost" onclick="claimPlayer('${p.id}')" title="${canEdit?'Link your account to this entry':'Ask the organizer to link your account to this entry'}">Link</button>` : '');
         return `<li class="player-item" id="pi_${i}" draggable="${canEdit}"
           ondragstart="dStart(event,${i})" ondragover="dOver(event,${i})" ondragleave="dLeave(${i})"
           ondrop="dDrop(event,${i})" ondragend="dEnd()">
@@ -1617,7 +1703,7 @@ function playersTab(t) {
       <span class="card-title">${evLabel?esc(evLabel)+' — ':''}Players (${t.players.length})${maxNote}</span>
       ${canEdit&&t.players.length?`<button class="btn btn-sm btn-danger" onclick="clearPlayers()">Clear All</button>`:''}
     </div>
-    <div class="card-body">${pRows}${addForm}${waitlistSection}${startBtn}</div>
+    <div class="card-body">${pRows}${addForm}${canRequest&&!meAlreadyIn?`<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn btn-blue" onclick="showPublicRegForm()">Request to Join${evLabel?' — '+esc(evLabel):''}</button><span style="font-size:12px;color:var(--muted)">The organizer approves each request.</span></div>`:''}${waitlistSection}${startBtn}</div>
   </div>`;
 }
 
@@ -1692,6 +1778,7 @@ async function promoteFromWaitlist(wid){
 
 async function addSelfAsPlayer(){
   if(!currentUser){goAuth();return;}
+  if(!canManage(localT)){showPublicRegForm();return;}
   const ed=getED(localT);
   if(ed.players.some(p=>p.playerUID===currentUser.uid)){toast('You are already in this event');return;}
   const profile=await getOrCreateProfile(currentUser);
@@ -1709,6 +1796,15 @@ async function claimPlayer(pId){
   if(ed.players.some(p=>p.playerUID===currentUser.uid)){toast('You already have a linked entry in this event');return;}
   const profile=await getOrCreateProfile(currentUser);
   profileCache[currentUser.uid]=profile;
+  if(!canManage(localT)){
+    const entry=ed.players.find(p=>p.id===pId);
+    try{
+      await regCol(localT.id).add({type:'link',event:curEvent||null,name:(profile.name||currentUser.displayName||'Player').slice(0,100),
+        email:(currentUser.email||'').slice(0,200),note:('Link to entry: '+(entry?.name||'')).slice(0,300),playerUID:currentUser.uid,playerId:pId,status:'pending',submittedAt:Date.now()});
+      toast('Request sent. The organizer will confirm the link.');
+    }catch(e){toast("Couldn't send the request: "+e.message);}
+    return;
+  }
   const players=ed.players.map(p=>p.id===pId?{...p,playerUID:currentUser.uid}:p);
   await saveED({players});
   toast('Entry linked to your account!');
@@ -1801,6 +1897,7 @@ function genRR(players){
 }
 
 async function startBracket(){
+  if(!canManage(localT))return;
   const ed=getED(localT);
   if(!ed.players||ed.players.length<2){toast('Need at least 2 players');return;}
   let bracket;
@@ -1821,6 +1918,7 @@ function matchWinFromSets(sets,p1id,p2id){const{w1,w2}=setsWon(sets);if(w1>=2)re
 function setsDisplay(m){return(m.sets||[]).filter(s=>s.s1!==null&&s.s2!==null).map(s=>`${s.s1}–${s.s2}`).join(', ');}
 
 function openModal(tId,mId){
+  if(!canManage(localT))return;
   const t=getTView();if(!t||!t.bracket)return;
   const m=t.bracket.matches.find(x=>x.id===mId);if(!m)return;
   const p1=t.players.find(p=>p.id===m.p1),p2=t.players.find(p=>p.id===m.p2);
@@ -1987,7 +2085,7 @@ function checkDone(ed){
 // ═══════════════════════════════════════════════════════════
 function bracketTab(t){
   if(!t.bracket){
-    const ready=t.status==='setup'&&t.players.length>=2;
+    const ready=t.status==='setup'&&t.players.length>=2&&canManage(localT);
     return `<div class="empty"><div class="ico">📋</div><h3>No Bracket Yet</h3><p>${ready?`${t.players.length} players ready.`:'Add at least 2 players first.'}</p>${ready?`<button class="btn btn-primary" onclick="startBracket()">Generate Bracket</button>`:`<button class="btn btn-outline" onclick="switchTab('players')">Add Players</button>`}</div>`;
   }
   if(t.bracket.fmt==='RR')return rrView(t);
@@ -2083,8 +2181,13 @@ function resultsTab(t){
 
 // ── Registration Tab ───────────────────────────────────────
 function registerTab(t) {
-  const ed = getED(t);
-  const regs = ed.registrations || [];
+  if (!canManage(t)) {
+    const evLabel=curEvent?(EVENTS[curEvent]||curEvent):'';
+    return `<div class="empty"><div class="ico">📝</div><h3>Register${evLabel?' for '+esc(evLabel):''}</h3>
+      <p>Send a request to join. The organizer approves each one.</p>
+      ${t.status==='setup'||!getED(t).bracket?`<button class="btn btn-primary" onclick="showPublicRegForm()">Request to Join</button>`:'<p>Registration has closed: the draw is out.</p>'}</div>`;
+  }
+  const regs = regsForEvent();
   const pending = regs.filter(r=>r.status==='pending');
   const others = regs.filter(r=>r.status!=='pending');
   const regUrl = `${location.origin}${location.pathname}?id=${t.id}&register=1${curEvent?'&event='+curEvent:''}`;
@@ -2093,7 +2196,7 @@ function registerTab(t) {
     <div class="reg-item">
       <div style="flex:1">
         <div style="font-weight:600">${esc(r.name)}</div>
-        <div style="font-size:11px;color:var(--muted)">${esc(r.email||'')}${r.note?' · '+esc(r.note):''}</div>
+        <div style="font-size:11px;color:var(--muted)">${r.type==='link'?'<b>Account link request</b> · ':''}${esc(r.email||'')}${r.note?' · '+esc(r.note):''}</div>
       </div>
       <span class="reg-status reg-${r.status}">${r.status}</span>
       ${r.status==='pending'?`
@@ -2128,30 +2231,34 @@ function registerTab(t) {
 
 async function approveReg(rid) {
   const ed=getED(localT);
-  const r=(ed.registrations||[]).find(x=>x.id===rid);if(!r)return;
+  const r=tRegs.find(x=>x.id===rid);if(!r)return;
+  const ref=regCol(localT.id).doc(rid);
+  if(r.type==='link'){
+    if(!ed.players.some(p=>p.id===r.playerId)){toast('That entry is no longer in this event');await ref.update({status:'rejected'});return;}
+    if(r.playerUID&&ed.players.some(p=>p.playerUID===r.playerUID)){toast('That account is already linked to an entry');await ref.update({status:'rejected'});return;}
+    await saveED({players:ed.players.map(p=>p.id===r.playerId?{...p,playerUID:r.playerUID}:p)});
+    await ref.update({status:'approved'});
+    toast(r.name+' linked to their entry');return;
+  }
   const maxP=localT.maxPlayers||0;
   if(maxP>0&&ed.players.length>=maxP){
     // Send to waitlist instead
-    const waitlist=[...(ed.waitlist||[]),{id:'W'+Date.now(),name:r.name,addedAt:Date.now()}];
-    const registrations=(ed.registrations||[]).map(x=>x.id===rid?{...x,status:'approved_waitlist'}:x);
-    await saveED({registrations,waitlist});
+    await saveED({waitlist:[...(ed.waitlist||[]),{id:'W'+Date.now(),name:r.name,addedAt:Date.now()}]});
+    await ref.update({status:'approved_waitlist'});
     toast(r.name+' approved → waitlist (event full)');return;
   }
-  const players=[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name:r.name,seed:ed.players.length+1,playerUID:r.playerUID||null}];
-  const registrations=(ed.registrations||[]).map(x=>x.id===rid?{...x,status:'approved'}:x);
-  await saveED({players,registrations});
+  await saveED({players:[...ed.players,{id:'P'+Date.now()+Math.random().toString(36).slice(2,5),name:r.name,seed:ed.players.length+1,playerUID:r.playerUID||null}]});
+  await ref.update({status:'approved'});
   toast(r.name+' approved and added!');
 }
 
 async function rejectReg(rid) {
-  const ed=getED(localT);
-  const registrations=(ed.registrations||[]).map(x=>x.id===rid?{...x,status:'rejected'}:x);
-  await saveED({registrations});toast('Registration rejected');
+  try{ await regCol(localT.id).doc(rid).update({status:'rejected'}); toast('Request rejected'); }
+  catch(e){ saveErr(e); }
 }
 
 async function approveAllRegs() {
-  const ed=getED(localT);
-  const pending=(ed.registrations||[]).filter(r=>r.status==='pending');
+  const pending=regsForEvent().filter(r=>r.status==='pending');
   for(const r of pending)await approveReg(r.id);
   toast(`Approved ${pending.length} registrations`);
 }
@@ -2168,9 +2275,10 @@ function showPublicRegForm() {
     <div class="modal-title">Register for ${esc(evLabel||localT.name)}</div>
     <div class="modal-sub">${esc(localT.name)}</div>
     <div id="regErr" style="display:none" class="error-msg" style="margin-bottom:10px"></div>
-    <div class="fg"><label class="lbl">Your Name *</label><input class="inp" id="regName" placeholder="Jane Doe" value="${currentUser?.displayName||''}"/></div>
-    <div class="fg"><label class="lbl">Email</label><input class="inp" id="regEmail" type="email" placeholder="jane@example.com" value="${currentUser?.email||''}"/></div>
-    <div class="fg"><label class="lbl">Note (optional)</label><input class="inp" id="regNote" placeholder="e.g. I'm a 3.5 level player"/></div>
+    <div class="fg"><label class="lbl">Your Name *</label><input class="inp" id="regName" maxlength="60" placeholder="Jane Doe" value="${esc(currentUser?.displayName||'')}"/></div>
+    ${isDoublesEvent(curEvent)?`<div class="fg"><label class="lbl">Partner's Name</label><input class="inp" id="regPartner" maxlength="38" placeholder="Partner (leave blank if you need one)"/></div>`:''}
+    <div class="fg"><label class="lbl">Email</label><input class="inp" id="regEmail" type="email" maxlength="200" placeholder="jane@example.com" value="${esc(currentUser?.email||'')}"/></div>
+    <div class="fg"><label class="lbl">Note (optional)</label><input class="inp" id="regNote" maxlength="300" placeholder="e.g. I'm a 3.5 level player"/></div>
     <div class="modal-actions">
       <button class="btn btn-outline" onclick="document.getElementById('regOverlay').remove()">Cancel</button>
       <button class="btn btn-primary" onclick="submitRegistration()">Submit Request</button>
@@ -2183,13 +2291,18 @@ async function submitRegistration(){
   const name=document.getElementById('regName')?.value.trim();
   const email=document.getElementById('regEmail')?.value.trim();
   const note=document.getElementById('regNote')?.value.trim();
-  if(!name){const e=document.getElementById('regErr');if(e){e.textContent='Name required';e.style.display='block';}return;}
-  const ed=getED(localT);
-  const already=(ed.registrations||[]).some(r=>r.name.toLowerCase()===name.toLowerCase());
-  if(already){const e=document.getElementById('regErr');if(e){e.textContent='Already registered';e.style.display='block';}return;}
-  const reg={id:'R'+Date.now()+Math.random().toString(36).slice(2,5),name,email:email||'',note:note||'',status:'pending',playerUID:currentUser?.uid||null,submittedAt:Date.now()};
-  const registrations=[...(ed.registrations||[]),reg];
-  await saveED({registrations});
+  const showErr=m=>{const e=document.getElementById('regErr');if(e){e.textContent=m;e.style.display='block';}};
+  if(!name){showErr('Name required');return;}
+  const partner=document.getElementById('regPartner')?.value.trim();
+  const entryName=(partner?name+' / '+partner:name).slice(0,100);
+  try{
+    if(currentUser){
+      const mine=await regCol(localT.id).where('playerUID','==',currentUser.uid).get();
+      if(mine.docs.some(d=>d.data().status==='pending'&&d.data().type==='register'&&(d.data().event||null)===(curEvent||null))){showErr('You already have a request waiting for this event');return;}
+    }
+    await regCol(localT.id).add({type:'register',event:curEvent||null,name:entryName,email:(email||'').slice(0,200),note:(note||'').slice(0,300),
+      status:'pending',playerUID:currentUser?.uid||null,submittedAt:Date.now()});
+  }catch(e){showErr("Couldn't send your request: "+e.message);return;}
   document.getElementById('regOverlay')?.remove();
   toast('Registration submitted! The organizer will review your request.');
 }
@@ -2325,7 +2438,7 @@ function copyLink(){
   navigator.clipboard?.writeText(url).then(()=>toast('Link copied!')).catch(()=>prompt('Copy this link:',url));
 }
 
-function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML;}
+function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 
 let _tt;
 function toast(msg){document.querySelector('.toast')?.remove();clearTimeout(_tt);const el=document.createElement('div');el.className='toast';el.textContent=msg;document.body.appendChild(el);_tt=setTimeout(()=>{el.style.opacity='0';el.style.transition='opacity .3s';setTimeout(()=>el.remove(),300);},2800);}
@@ -2347,9 +2460,11 @@ window.addEventListener('popstate',()=>{
 
 // Auth state — fires before startList so UI is consistent
 auth.onAuthStateChanged(user=>{
-  currentUser=user;
+  currentUser=user; myProfile=null;
   updateAuthBtn();
-  if(user) getOrCreateProfile(user).then(p=>{profileCache[user.uid]=p;});
+  // A role change made meanwhile (sign-up with the organizer box ticked) sets myProfile first; keep it.
+  if(user) getOrCreateProfile(user).then(p=>{if(currentUser!==user)return;if(!myProfile)myProfile=p;profileCache[user.uid]=myProfile;rerenderForAuth();}).catch(e=>console.warn('profile',e));
+  else rerenderForAuth();
 });
 
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');

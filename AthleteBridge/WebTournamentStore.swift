@@ -126,20 +126,57 @@ final class WebTournamentStore: ObservableObject {
         ]
         if let uid = Auth.auth().currentUser?.uid {
             doc["createdBy"] = uid
+            doc["organizerUIDs"] = [uid]
         }
 
         isWorking = true
-        ref.setData(doc) { [weak self] err in
-            DispatchQueue.main.async {
-                self?.isWorking = false
-                if let err = err {
-                    print("WebTournamentStore.createWebTournament error: \(err)")
-                    completion(nil)
-                    return
+        ensureOrganizerRole {
+            ref.setData(doc) { [weak self] err in
+                DispatchQueue.main.async {
+                    self?.isWorking = false
+                    if let err = err {
+                        print("WebTournamentStore.createWebTournament error: \(err)")
+                        completion(nil)
+                        return
+                    }
+                    self?.link(appTournamentId: tournament.id, webId: ref.documentID)
+                    self?.listen(webId: ref.documentID)
+                    completion(ref.documentID)
                 }
-                self?.link(appTournamentId: tournament.id, webId: ref.documentID)
-                self?.listen(webId: ref.documentID)
-                completion(ref.documentID)
+            }
+        }
+    }
+
+    /// Firestore rules let only Tournament Organizers (webPlayers/{uid}.roles contains
+    /// "tournamentOrganizer") create web tournaments. Someone creating one from the app is acting as
+    /// an organizer, so give their account the role first, creating their web player profile (as the
+    /// web manager's getOrCreateProfile does) if they don't have one yet.
+    private func ensureOrganizerRole(then: @escaping () -> Void) {
+        guard let user = Auth.auth().currentUser else { then(); return }
+        let ref = db.collection("webPlayers").document(user.uid)
+        ref.getDocument { snap, _ in
+            if snap?.exists == true {
+                ref.updateData(["roles": FieldValue.arrayUnion(["tournamentOrganizer"])]) { err in
+                    if let err = err { print("WebTournamentStore.ensureOrganizerRole error: \(err)") }
+                    then()
+                }
+                return
+            }
+            let name = user.displayName ?? user.email?.components(separatedBy: "@").first ?? "Player"
+            let profile: [String: Any] = [
+                "uid": user.uid,
+                "name": name,
+                "email": user.email ?? "",
+                "createdAt": Int(Date().timeIntervalSince1970 * 1000),
+                "stats": ["matches": 0, "wins": 0, "setsWon": 0, "setsLost": 0, "tournaments": 0, "titles": 0,
+                          "finals": 0, "semis": 0, "set3Apps": 0, "set3Wins": 0],
+                "ratings": ["overall": 5.0, "winRate": 5.0, "clutch": 5.0, "dominance": 5.0, "tournament": 5.0],
+                "history": [],
+                "roles": ["tournamentOrganizer"],
+            ]
+            ref.setData(profile, merge: true) { err in
+                if let err = err { print("WebTournamentStore.ensureOrganizerRole error: \(err)") }
+                then()
             }
         }
     }

@@ -3,26 +3,101 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Web Tournament Manager — public read/write (internal tool, no login required)
+    function signedIn() { return request.auth != null; }
+
+    // The Tournament Organizer role: chosen at sign-up on athletesbridge.com (or turned on later
+    // from the player's own profile), stored in webPlayers/{uid}.roles.
+    function isTournamentOrganizer() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/webPlayers/$(request.auth.uid))
+        && 'tournamentOrganizer' in get(/databases/$(database)/documents/webPlayers/$(request.auth.uid)).data.get('roles', []);
+    }
+
+    // The owner (createdBy) or a co-organizer (organizerUIDs) of a tournament or series.
+    function manages(data) {
+      return signedIn()
+        && (data.get('createdBy', '') == request.auth.uid
+            || request.auth.uid in data.get('organizerUIDs', []));
+    }
+
+    function owns(data) { return signedIn() && data.get('createdBy', '') == request.auth.uid; }
+
+    // An update may not change the owner, and only the owner may change the co-organizers.
+    function keepsOwnership() {
+      return request.resource.data.get('createdBy', '') == resource.data.get('createdBy', '')
+        && (request.resource.data.get('organizerUIDs', []) == resource.data.get('organizerUIDs', [])
+            || owns(resource.data));
+    }
+
+    function optionalString(data, key, max) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= max);
+    }
+
+    // Web Tournament Manager (athletesbridge.com). Anyone can watch; only its organizers can change it.
     match /webTournaments/{id} {
-      allow read, write: if true;
-    }
-
-    // Web Series/Seasons — public read/write
-    match /webSeries/{id} {
-      allow read, write: if true;
-    }
-
-    // Web Player Profiles — public read; any auth'd user can create/update; only owner can delete
-    match /webPlayers/{uid} {
       allow read: if true;
-      allow create, update: if request.auth != null;
-      allow delete: if request.auth != null && request.auth.uid == uid;
+      allow create: if isTournamentOrganizer()
+        && request.resource.data.get('createdBy', '') == request.auth.uid;
+      allow update: if manages(resource.data) && keepsOwnership();
+      allow delete: if owns(resource.data);
+
+      // A player's request to join an event, or to link their account to an entry already in it.
+      // Anyone can send one (the shareable registration link works without an account); only the
+      // tournament's organizers, and a signed-in sender for their own requests, can read them,
+      // since they hold names and emails.
+      match /registrations/{regId} {
+        function tournament() { return get(/databases/$(database)/documents/webTournaments/$(id)).data; }
+
+        allow create: if exists(/databases/$(database)/documents/webTournaments/$(id))
+          && request.resource.data.keys().hasOnly(
+               ['type', 'event', 'name', 'email', 'note', 'status', 'playerUID', 'playerId', 'submittedAt'])
+          && request.resource.data.type in ['register', 'link']
+          && request.resource.data.status == 'pending'
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+          && optionalString(request.resource.data, 'event', 60)
+          && optionalString(request.resource.data, 'email', 200)
+          && optionalString(request.resource.data, 'note', 300)
+          && optionalString(request.resource.data, 'playerId', 60)
+          && (request.resource.data.get('playerUID', null) == null
+              || (signedIn() && request.resource.data.playerUID == request.auth.uid));
+        allow read: if manages(tournament())
+          || (signedIn() && resource.data.get('playerUID', null) == request.auth.uid);
+        allow update, delete: if manages(tournament());
+      }
     }
 
-    // All other collections: authenticated users only.
-    match /{document=**} {
-      allow read, write: if request.auth != null;
+    // Web Series/Seasons: organizers create them; only the owner changes or deletes one.
+    match /webSeries/{id} {
+      allow read: if true;
+      allow create: if isTournamentOrganizer()
+        && request.resource.data.get('createdBy', '') == request.auth.uid;
+      allow update: if manages(resource.data) && keepsOwnership();
+      allow delete: if owns(resource.data);
+    }
+
+    // Web Player Profiles: public read. A player creates and edits their own profile, and may give
+    // it the Tournament Organizer role but no other role. Results (stats, ratings, history, head to
+    // head) are written by the organizer who enters a score, so organizers may change only those.
+    match /webPlayers/{uid} {
+      function rolesValid() { return request.resource.data.get('roles', []).hasOnly(['tournamentOrganizer']); }
+
+      allow read: if true;
+      allow create: if signedIn() && request.auth.uid == uid && rolesValid();
+      allow update: if signedIn() && rolesValid() && (
+        request.auth.uid == uid
+        || (isTournamentOrganizer()
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['stats', 'ratings', 'history', 'h2h', 'updatedAt']))
+      );
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // All other collections: authenticated users only. The web collections above are left out:
+    // rules allow a request if any matching rule does, so this one would otherwise override them.
+    match /{collection}/{document=**} {
+      allow read, write: if signedIn()
+        && !(collection in ['webTournaments', 'webSeries', 'webPlayers']);
     }
   }
 }
